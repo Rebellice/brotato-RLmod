@@ -68,22 +68,52 @@
 
 ---
 
-## 5. 下一步可执行指令
+## 5. Phase 1 迭代 2：融合 Pasha 购物 / 升级 / 武器先验后的 A/B 实测对比
 
-### 5.1 提升 Phase 1 决策质量的推荐迭代
-1. **用神经+先验混合采集扩展训练集至 60–100 局**（先降低 Shop/Upgrade 过度刷新倾向或提高 `prior_blend` 至 `0.50` 后采集更多中后期高波次数据）：
-   ```powershell
-   Set-Location 'C:\XboxGames\Brotato\mods-src\Hakimi-ML'
-   python -u scripts/start_collect.py --mode neural_collect --checkpoint checkpoints/joint_value_best.pt --prior-blend 0.50 --exe "C:\XboxGames\Brotato\Brotato.exe" --workers 2 --danger 6 --time-scale 3.0 --max-runs 30 --epsilon 0.15 --watchdog-sec 90
-   ```
-2. **升阶到海克斯污染难度（`--danger 8`）采集与评测**：
-   ```powershell
-   Set-Location 'C:\XboxGames\Brotato\mods-src\Hakimi-ML'
-   python -u scripts/start_collect.py --mode collect --exe "C:\XboxGames\Brotato\Brotato.exe" --workers 2 --danger 8 --time-scale 3.0 --max-runs 24 --epsilon 0.20 --temperature 1.0 --watchdog-sec 90
-   ```
+针对第 4 节诊断的“过度重随烧光前期经济 + 法师错拿远程初始武器”问题，在不重新训练（**完全复用同一份 `checkpoints/joint_value_best.pt`**、`--prior-blend 0.25`）的前提下，将 Pasha 的 `ShopAdvisor` 评分、经济门槛（`min_buy` / `reroll_keep` / `max_rerolls` / `LOCK_MIN_SCORE=28` / `LOCK_REACH=70`）及分角色武器偏好（`CHAR_WEAPON_PREFS`）正式融入模组传参与 `NeuralAfterstatePolicy` / `CollectorPolicy`，在噩梦难度（`danger=6`）重新进行 12 局静音实测（`data_eval_p1_pasha`）：
 
-### 5.2 进入 Phase 2：战斗残差强化学习（Residual IQL）
+### 三方实测总览
+
+| 指标 | 基线 (`data/episodes`, 24 局) | 融合前神经 (`data_eval_p1`, 12 局) | **融合 Pasha 神经 (`data_eval_p1_pasha`, 12 局)** |
+| --- | ---: | ---: | ---: |
+| 完整局数 / 总波数 | 24 / 142 | 12 / 64 | **12 / 93** |
+| 通关局数 | 0 / 24 | 0 / 12 | 0 / 12 |
+| **平均波次 (`avg_wave`)** | 5.92 | 5.33 | **7.75（较融合前 +45.4%，较基线 +30.9%）** |
+| **中位 / 最高波次** | 6.0 / 10 | 5.0 / 7 | **8.5 / 15** |
+| **场均单波金币 (`avg_gold/wave`)** | 82.2 | 49.4 | **140.4（+184%）** |
+| 场均单波受伤 (`avg_dmg/wave`) | 11.4 | 13.9 | 14.0 |
+| 商店 `buy / lock / reroll`（`reroll/buy`） | 323 / 29 / 101（`0.31`） | 113 / 2 / 111（`0.98`） | **267 / 11 / 171（`0.64`）** |
+| **升级重随次数 / 每波重随率** | 0 / `0.00` | 121 / `1.89` | **1 / `0.01`** |
+| 海克斯决策 / 重随率 / 禁用误选 | 127 / 70.9% / `0` | 62 / 72.6% / `0` | 54 / 63.0% / **`0`** |
+
+### 分角色对比明细（均波 / 最高波次）
+
+| 角色 | 基线 (24 局) | 融合前神经 (12 局) | **融合 Pasha 神经 (12 局)** | 初始武器变化 |
+| --- | --- | --- | --- | --- |
+| 全能者 (`well_rounded`) | 6.25（10） | 5.40（6） | 4.83（9，含 3 局 w3-w4 早死） | `weapon_smg_1` |
+| 斗士 (`brawler`) | 6.67（8） | 6.50（7） | **10.67（15，单局 2855 金币）** | `weapon_fist_1` |
+| 法师 (`mage`) | 4.57（6） | 3.67（5） | **10.67（12，提升 +191%）** | `weapon_smg_1` → **`weapon_taser_1`** |
+
+**关键结论**：
+1. 融合 Pasha 购物与升级先验直接把过度烧钱刷新压了下来，同一权重下全角色平均波次提升 **+45.4%**（最高达 **15 波**），**斗士**和拿对 `weapon_taser_1` 的**法师**双双突破 **`10.67` 均波**；
+2. 建议基于 `data_eval_p1_pasha` 风格继续用 `--mode neural_collect --prior-blend 0.35` 扩采 40–60 局高质量中后期数据重训模型，再稳步升阶到海克斯污染（`--danger 8`）与 Phase 2 战斗 RL。
+
+---
+
+## 6. 下一步可执行指令
+
+### 6.1 扩采高质量噩梦数据或升阶海克斯污染（`--danger 8`）
+```powershell
+Set-Location 'C:\XboxGames\Brotato\mods-src\Hakimi-ML'
+python -u scripts/start_collect.py --mode neural_collect --checkpoint checkpoints/joint_value_best.pt --prior-blend 0.35 --exe "C:\XboxGames\Brotato\Brotato.exe" --workers 2 --danger 6 --time-scale 3.0 --max-runs 30 --epsilon 0.15 --watchdog-sec 90
+```
+```powershell
+Set-Location 'C:\XboxGames\Brotato\mods-src\Hakimi-ML'
+python -u scripts/start_collect.py --mode neural_collect --checkpoint checkpoints/joint_value_best.pt --prior-blend 0.35 --exe "C:\XboxGames\Brotato\Brotato.exe" --workers 2 --danger 8 --time-scale 3.0 --max-runs 24 --epsilon 0.15 --watchdog-sec 90
+```
+
+### 6.2 进入 Phase 2：战斗残差强化学习（Residual IQL）
 - 设计要点见 [DESIGN.md](file:///C:/XboxGames/Brotato/mods-src/Hakimi-ML/DESIGN.md)：在启用 `collect_combat` 帧采样后，用离线 IQL 同步学习：
-  1. 走位残差角度/停顿控制（弥补高波次弹幕与冲锋怪躲避）；
+  1. 走位残差角度/停顿控制（弥补高波次与前期脆皮弹幕躲避）；
   2. 空格主动闪避（Space Dash）触发时机；
-  3. **R 键海克斯主动技释放时机**（替代当前 `hextech_skill.gd` 中的固定启发式阈值）。
+  3. **R 键海克斯主动技释放时机**（替代当前 [hextech_skill.gd](file:///C:/XboxGames/Brotato/mods-src/Hakimi-AutoCombat/steering/hextech_skill.gd) 中的固定启发式阈值）。

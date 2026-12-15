@@ -42,6 +42,24 @@ def _write_cfg(path: Path, cfg: dict) -> None:
     path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
 
 
+def _ensure_mod_active(mod_id: str = "Hakimi-AutoCombat") -> None:
+    """Re-enable Hakimi-AutoCombat if ModLoader disabled it after a crash."""
+    prof = Path(os.environ.get("APPDATA", "")) / "Brotato" / "mod_user_profiles.json"
+    if not prof.exists():
+        return
+    try:
+        data = json.loads(prof.read_text(encoding="utf-8-sig"))
+        cur = data.get("current_profile", "default")
+        mod_list = data.get("profiles", {}).get(cur, {}).get("mod_list", {})
+        entry = mod_list.get(mod_id)
+        if isinstance(entry, dict) and not entry.get("is_active", True):
+            entry["is_active"] = True
+            prof.write_text(json.dumps(data, indent="\t", ensure_ascii=False), encoding="utf-8")
+            print(f"[start_collect] Re-enabled {mod_id} in {prof.name}", flush=True)
+    except Exception:
+        pass
+
+
 def _launch_brotato_via_steam() -> None:
     if sys.platform == "win32":
         subprocess.Popen(["cmd", "/c", "start", "", STEAM_LAUNCH_URL])
@@ -308,10 +326,12 @@ def main(argv: list[str] | None = None) -> None:
             num_workers = max(1, int(args.workers))
 
             def spawn_worker():
+                _ensure_mod_active("Hakimi-AutoCombat")
                 return _launch_brotato_exe(exe, no_windowed, mods_path=mods_path, with_audio=with_audio)
 
             def restart_workers():
                 _terminate_workers(workers_procs)
+                _ensure_mod_active("Hakimi-AutoCombat")
                 n = len(workers_procs)
                 for idx in range(n):
                     workers_procs[idx] = spawn_worker()
