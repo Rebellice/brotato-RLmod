@@ -43,6 +43,12 @@ DEFAULT_WEAPON_PREFS: tuple[str, ...] = (
     "weapon_taser",
 )
 
+CHAR_WEAPON_PREFS: dict[str, tuple[str, ...]] = {
+    "character_well_rounded": ("weapon_smg", "weapon_pistol", "weapon_shredder", "weapon_double_barrel"),
+    "character_brawler": ("weapon_fist", "weapon_claw", "weapon_spiky_shield", "weapon_knife"),
+    "character_mage": ("weapon_taser", "weapon_wand", "weapon_lightning_shiv", "weapon_torch"),
+}
+
 DEFAULT_FEATURE_NAMES: tuple[str, ...] = (
     "tier_silver",
     "tier_gold",
@@ -825,9 +831,13 @@ class CollectorPolicy:
             build_state = {}
         ctx = self._build_context(build_state)
         gold = self._gold(build_state)
+        min_buy = _finite(req.get("min_buy", 2.0), 2.0)
+        reroll_keep = max(0.0, _finite(req.get("reroll_keep", 5.0), 5.0))
+        max_rerolls = max(1, int(_finite(req.get("max_rerolls", 15), 15)))
+        rerolls_used = max(0, int(_finite(req.get("rerolls_used", 0), 0)))
 
         candidates: list[dict[str, Any]] = []
-        best_buy_score: float | None = None
+        has_worthwhile_buy = False
 
         for pos, raw in enumerate(offers):
             if not isinstance(raw, Mapping):
@@ -837,36 +847,66 @@ class CollectorPolicy:
             synergy = self._offer_synergy(raw, ctx)
             tier = max(0, min(3, int(_finite(raw.get("tier", 0), 0))))
             would_combine = _as_bool(raw.get("would_combine", False))
-            raw_score = advisor + synergy + 0.05 * tier + (1.5 if would_combine else 0.0)
-            raw_score = max(-50.0, min(1000.0, raw_score))
+            kind = str(raw.get("kind", "") or "").lower()
+            locked = _as_bool(raw.get("locked", False))
             price = max(0.0, _finite(raw.get("price", 0.0), 0.0))
             can_buy = _as_bool(raw.get("can_buy", False))
 
-            if can_buy and gold + 1e-9 >= price:
-                candidates.append(
-                    {"action": "buy", "index": idx, "score": raw_score}
-                )
-                if best_buy_score is None or raw_score > best_buy_score:
-                    best_buy_score = raw_score
+            raw_score = advisor + synergy + 0.05 * tier + (1.5 if would_combine else 0.0)
+            if locked and advisor >= 0.0:
+                raw_score += 1000.0
+            off_plan_weapon = kind == "weapon" and advisor < 0.0
+            if off_plan_weapon:
+                raw_score = min(raw_score, -0.01)
+            raw_score = max(-50.0, min(1000.0, raw_score))
 
-            locked = _as_bool(raw.get("locked", False))
-            if not can_buy and not locked:
-                high_value = (
-                    would_combine
-                    or advisor >= self.lock_advisor_threshold
-                    or synergy >= 1.0
+            if can_buy and gold + 1e-9 >= price:
+                worthwhile = (not off_plan_weapon) and (
+                    raw_score >= min_buy or locked
                 )
-                if high_value:
-                    lock_score = 0.5 * max(0.0, raw_score) + (0.5 if would_combine else 0.0)
+                if worthwhile:
+                    has_worthwhile_buy = True
+                    buy_score = 3000.0 + raw_score
+                else:
+                    buy_score = min(raw_score, 0.0) - 10.0
+                candidates.append(
+                    {"action": "buy", "index": idx, "score": float(buy_score)}
+                )
+
+            if not can_buy and not locked:
+                eligible_lock = (
+                    kind == "weapon"
+                    and (
+                        advisor >= 28.0
+                        or (would_combine and advisor >= 0.0)
+                    )
+                    and price <= gold + 70.0
+                )
+                if eligible_lock:
+                    lock_score = (
+                        2000.0
+                        + 0.5 * max(0.0, raw_score)
+                        + (0.5 if would_combine else 0.0)
+                    )
                     candidates.append(
-                        {"action": "lock", "index": idx, "score": max(0.0, lock_score)}
+                        {"action": "lock", "index": idx, "score": float(lock_score)}
                     )
 
         can_reroll = _as_bool(req.get("can_reroll", False))
         reroll_price = max(0.0, _finite(req.get("reroll_price", 0.0), 0.0))
         if can_reroll and gold + 1e-9 >= reroll_price:
-            reroll_score = 0.6 if (best_buy_score is None or best_buy_score < 0.5) else 0.05
-            candidates.append({"action": "reroll", "index": -1, "score": reroll_score})
+            reroll_allowed = (
+                reroll_price <= 0.0
+                or (
+                    rerolls_used < max_rerolls
+                    and gold - reroll_price >= max(reroll_keep, 10.0)
+                    and reroll_price <= 0.45 * gold
+                )
+            )
+            reroll_score = 1000.0 if reroll_allowed else -10.0
+            candidates.append(
+                {"action": "reroll", "index": -1, "score": float(reroll_score)}
+            )
 
         candidates.append({"action": "go", "index": -1, "score": 0.0})
 
@@ -913,7 +953,18 @@ class CollectorPolicy:
             return {"action": "pick", "index": -1, "explore": False, "score": 0.0}
 
         best = max(parsed, key=lambda item: item["score"])
-        if reroll_allowed and best["score"] < self.upgrade_reroll_threshold:
+        should_reroll = reroll_allowed and (
+            (
+                reroll_price <= 0.0
+                and best["score"] < 4.0
+            )
+            or (
+                best["score"] <= 0.5
+                and gold - reroll_price >= 25.0
+                and reroll_price <= max(10.0, 0.20 * gold)
+            )
+        )
+        if should_reroll:
             return {
                 "action": "reroll",
                 "index": -1,
@@ -996,10 +1047,32 @@ class CollectorPolicy:
                 return {"action": "pick", "index": int(idx)}
 
         if kind == "weapon":
+            char_id = str(req.get("character_id", "") or "")
+
+            def _matches_pref(raw: Mapping[str, Any], pref: str) -> bool:
+                opt_id = str(raw.get("id", "") or "").lower()
+                return opt_id == pref or opt_id.startswith(pref + "_") or opt_id.startswith(pref)
+
+            for pref in CHAR_WEAPON_PREFS.get(char_id, ()):
+                for pos, raw in opts:
+                    advisor = _finite(raw.get("advisor_score", 0.0), 0.0)
+                    if advisor < 0.0:
+                        continue
+                    if _matches_pref(raw, pref):
+                        return {"action": "pick", "index": int(self._offer_index(raw, pos))}
+            best_pos: int | None = None
+            best_advisor = 0.0
+            for pos, raw in opts:
+                advisor = _finite(raw.get("advisor_score", 0.0), 0.0)
+                if advisor > best_advisor:
+                    best_advisor = advisor
+                    best_pos = pos
+            if best_pos is not None:
+                pos, raw = opts[best_pos]
+                return {"action": "pick", "index": int(self._offer_index(raw, pos))}
             for pref in DEFAULT_WEAPON_PREFS:
                 for pos, raw in opts:
-                    opt_id = str(raw.get("id", "") or "").lower()
-                    if opt_id == pref or opt_id.startswith(pref + "_") or opt_id.startswith(pref):
+                    if _matches_pref(raw, pref):
                         return {"action": "pick", "index": int(self._offer_index(raw, pos))}
             pos, raw = opts[0]
             return {"action": "pick", "index": int(self._offer_index(raw, pos))}
@@ -1046,6 +1119,7 @@ class CollectorPolicy:
 
 __all__ = [
     "AVOID_HEXTECH_IDS",
+    "CHAR_WEAPON_PREFS",
     "CollectorPolicy",
     "DEFAULT_TARGET_CHARS",
     "DEFAULT_WEAPON_PREFS",

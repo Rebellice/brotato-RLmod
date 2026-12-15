@@ -275,10 +275,11 @@ func _auto_pick_loop() -> void:
 			elif container._upgrades_container.visible:
 				var ups = container._old_upgrades
 				if ups != null and ups.size() > 0:
-					var idx = ShopAdvisor.pick_upgrade(ups, _plan_for(pi), pi)
+					var plan = _plan_for(pi)
+					var idx = ShopAdvisor.pick_upgrade(ups, plan, pi)
 					idx = int(clamp(idx, 0, ups.size() - 1))
 					# Decision provider (chat votes / ML): offer the four upgrades with
-					# rich effects metadata; advisor pick rides along as fallback score.
+					# rich effects metadata and continuous Pasha stat_score.
 					var options = []
 					for i in ups.size():
 						var u = ups[i]
@@ -286,9 +287,11 @@ func _auto_pick_loop() -> void:
 						var tier_val = 0
 						var up_id = ""
 						var up_label = ""
+						var usc = 0.0
 						if u != null:
 							if "effects" in u and u.effects != null:
 								effects_list = MLStateSerializer.serialize_effects(u.effects)
+								usc = float(ShopAdvisor.stat_score(u.effects, plan, pi))
 							if "tier" in u:
 								tier_val = int(u.tier)
 							if "my_id" in u:
@@ -296,7 +299,8 @@ func _auto_pick_loop() -> void:
 							up_label = tr(u.name)
 						var up_meta = {
 							"tier": tier_val,
-							"advisor_score": 1.0 if i == idx else 0.0,
+							"advisor_score": usc,
+							"is_advisor_best": (i == idx),
 							"effects": effects_list,
 							"kind": "upgrade",
 							"id": up_id
@@ -362,12 +366,19 @@ func _auto_pick_loop() -> void:
 				# elemental Mage) does ~0 damage and would waste a weapon slot, so
 				# recycle it for gold instead.
 				var idata = container._item_data
-				var advisor_take = not (idata is WeaponData and ShopAdvisor.score_weapon(idata, _plan_for(pi), pi) < 0.0)
+				var cplan = _plan_for(pi)
+				var advisor_take = not (idata is WeaponData and ShopAdvisor.score_weapon(idata, cplan, pi) < 0.0)
 				var take = advisor_take
 				if idata != null:
-					var item_meta = _ml_item_meta(container, idata, 1.0 if advisor_take else 0.0)
+					var csc = 0.0
+					if idata is WeaponData:
+						csc = float(ShopAdvisor.score_weapon(idata, cplan, pi))
+					else:
+						csc = float(ShopAdvisor.stat_score(ShopAdvisor.effects_after_meca_choice(idata, cplan, pi), cplan, pi))
+					var item_meta = _ml_item_meta(container, idata, csc)
+					item_meta["advisor_take"] = advisor_take
 					var discard_meta = item_meta.duplicate(true)
-					discard_meta["advisor_score"] = 0.0 if advisor_take else 1.0
+					discard_meta["advisor_score"] = 0.0 if advisor_take else max(1.0, -csc)
 					var options = [
 						{"id": "take", "label": "拾取 " + tr(idata.name),
 							"icon": {"game": "brotato", "kind": "weapon" if idata is WeaponData else "item", "id": str(idata.my_id)},

@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 import torch
@@ -1369,6 +1370,346 @@ class TestPhase1MultiClientConcurrency(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(rec["run_id"], run_id)
                     self.assertIn("build_state", rec)
                     self.assertIn("response", rec)
+
+
+class TestPashaShopPriors(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.catalog = _STATE["catalog"]
+        target_chars = [
+            "character_well_rounded",
+            "character_brawler",
+            "character_mage",
+        ]
+        cls.collector = CollectorPolicy(
+            cls.catalog,
+            epsilon=0.0,
+            temperature=0.0,
+            target_chars=target_chars,
+            target_danger=5,
+            rng=random.Random(0),
+        )
+        cls.neural = NeuralAfterstatePolicy(
+            cls.catalog,
+            _STATE["checkpoint_path"],
+            device="auto",
+            temperature=0.0,
+            epsilon=0.0,
+            prior_blend=0.20,
+            target_chars=target_chars,
+            target_danger=5,
+        )
+        cls.neural.rng = random.Random(0)
+
+    def _state(self, character_id: str = "character_brawler", gold: int = 100) -> dict:
+        return make_build_state(
+            self.catalog,
+            character_id,
+            wave=5,
+            gold=gold,
+            aug_id=str(self.catalog.augments[0]["id"]),
+        )
+
+    def test_1_per_character_starting_weapon_preferences(self):
+        options = [
+            {"index": 0, "id": "weapon_smg", "advisor_score": 0.0},
+            {"index": 1, "id": "weapon_pistol", "advisor_score": 0.0},
+            {"index": 2, "id": "weapon_fist", "advisor_score": 0.0},
+            {"index": 3, "id": "weapon_taser", "advisor_score": 0.0},
+            {"index": 4, "id": "weapon_wand", "advisor_score": 0.0},
+        ]
+        by_index = {option["index"]: option["id"] for option in options}
+        expectations = {
+            "character_mage": {"weapon_taser", "weapon_wand"},
+            "character_brawler": {"weapon_fist"},
+            "character_well_rounded": {"weapon_smg"},
+        }
+        for policy in (self.collector, self.neural):
+            for char_id, allowed in expectations.items():
+                res = policy.decide_menu(
+                    {
+                        "type": "decide_menu",
+                        "kind": "weapon",
+                        "character_id": char_id,
+                        "options": options,
+                    }
+                )
+                self.assertEqual(res["action"], "pick")
+                chosen_id = by_index[res["index"]]
+                self.assertIn(chosen_id, allowed, type(policy).__name__)
+                if char_id == "character_mage":
+                    self.assertNotEqual(chosen_id, "weapon_smg")
+
+        # Positive advisor score fallback when no character preference matches.
+        fallback_options = [
+            {"index": 0, "id": "weapon_rock", "advisor_score": 1.0},
+            {"index": 1, "id": "weapon_club", "advisor_score": 9.0},
+        ]
+        for policy in (self.collector, self.neural):
+            res = policy.decide_menu(
+                {
+                    "type": "decide_menu",
+                    "kind": "weapon",
+                    "character_id": "character_unknown",
+                    "options": fallback_options,
+                }
+            )
+            self.assertEqual(res, {"action": "pick", "index": 1})
+
+    def test_2_neural_shop_pasha_buy_reroll_and_lock_rules(self):
+        # Locked affordable item is bought even with a slightly pessimistic model.
+        state = self._state(gold=60)
+        locked_offer = {
+            "index": 0,
+            "kind": "item",
+            "id": "item_coffee",
+            "tier": 0,
+            "price": 20,
+            "locked": True,
+            "can_buy": True,
+            "would_combine": False,
+            "advisor_score": 0.0,
+            "effects": [["stat_attack_speed", 5.0]],
+        }
+        req = {
+            "type": "decide_shop",
+            "run_id": "pasha-shop-test",
+            "build_state": state,
+            "can_reroll": False,
+            "reroll_price": 0,
+            "offers": [locked_offer],
+        }
+        with mock.patch.object(
+            self.neural,
+            "_scan_states",
+            return_value=torch.tensor([0.0, -0.02], dtype=torch.float32),
+        ):
+            res = self.neural.decide_shop(req)
+        self.assertEqual(res["action"], "buy")
+        self.assertEqual(res["index"], 0)
+
+        # Advisor 22 on-plan weapon is bought despite slightly negative delta.
+        weapon_offer = {
+            "index": 0,
+            "kind": "weapon",
+            "id": "weapon_taser_1",
+            "weapon_id": "weapon_taser",
+            "tier": 1,
+            "type": "elemental",
+            "sets": ["set_elemental"],
+            "base_damage": 8.0,
+            "cooldown": 0.5,
+            "range": 150.0,
+            "scaling": [["stat_elemental_damage", 1.0]],
+            "price": 25,
+            "locked": False,
+            "can_buy": True,
+            "would_combine": False,
+            "advisor_score": 22.0,
+            "effects": [],
+        }
+        req["offers"] = [weapon_offer]
+        with mock.patch.object(
+            self.neural,
+            "_scan_states",
+            return_value=torch.tensor([0.0, -0.02], dtype=torch.float32),
+        ):
+            res = self.neural.decide_shop(req)
+        self.assertEqual(res["action"], "buy")
+        self.assertEqual(res["index"], 0)
+
+        # Off-plan negative-advisor weapon is refused even if neural delta > 0.
+        off_plan_offer = {
+            "index": 0,
+            "kind": "weapon",
+            "id": "weapon_smg_1",
+            "weapon_id": "weapon_smg",
+            "tier": 1,
+            "type": "ranged",
+            "sets": ["set_gun"],
+            "price": 10,
+            "locked": False,
+            "can_buy": True,
+            "would_combine": False,
+            "advisor_score": -1.0,
+            "effects": [],
+        }
+        req["offers"] = [off_plan_offer]
+        with mock.patch.object(
+            self.neural,
+            "_scan_states",
+            return_value=torch.tensor([0.0, 0.5], dtype=torch.float32),
+        ):
+            res = self.neural.decide_shop(req)
+        self.assertEqual(res["action"], "go")
+
+        # Reroll is stopped when gold - reroll_price < 10 or price > 0.45 * gold.
+        unbuyable_locked = {
+            "index": 0,
+            "kind": "item",
+            "id": "item_placeholder",
+            "tier": 0,
+            "price": 10,
+            "locked": True,
+            "can_buy": False,
+            "would_combine": False,
+            "advisor_score": 0.0,
+            "effects": [],
+        }
+        for gold, reroll_price, expected in (
+            (14, 6, "go"),
+            (100, 50, "go"),
+            (80, 5, "reroll"),
+        ):
+            reroll_req = {
+                "type": "decide_shop",
+                "run_id": "pasha-shop-reroll-test",
+                "build_state": self._state(gold=gold),
+                "can_reroll": True,
+                "reroll_price": reroll_price,
+                "rerolls_used": 0,
+                "max_rerolls": 15,
+                "reroll_keep": 5.0,
+                "offers": [unbuyable_locked],
+            }
+            with mock.patch.object(
+                self.neural,
+                "_scan_states",
+                return_value=torch.tensor([0.0], dtype=torch.float32),
+            ):
+                res = self.neural.decide_shop(reroll_req)
+            self.assertEqual(res["action"], expected, (gold, reroll_price))
+
+        # Locks are strictly limited to Pasha's _weapon_to_save_for rule.
+        lock_cases = [
+            # kind, advisor, would_combine, price, expected_action
+            ("weapon", 28.0, False, 150, "lock"),
+            ("weapon", 20.0, False, 150, "go"),
+            ("weapon", 30.0, False, 180, "go"),
+            ("item", 0.0, True, 150, "go"),
+            ("weapon", 0.0, True, 160, "lock"),
+        ]
+        lock_state = self._state(gold=100)
+        for kind, advisor, would_combine, price, expected in lock_cases:
+            offer = {
+                "index": 0,
+                "kind": kind,
+                "id": "weapon_taser_1" if kind == "weapon" else "item_coffee",
+                "weapon_id": "weapon_taser" if kind == "weapon" else None,
+                "tier": 1,
+                "type": "elemental",
+                "sets": ["set_elemental"],
+                "price": price,
+                "locked": False,
+                "can_buy": False,
+                "would_combine": would_combine,
+                "advisor_score": advisor,
+                "effects": [],
+            }
+            lock_req = {
+                "type": "decide_shop",
+                "run_id": "pasha-lock-test",
+                "build_state": lock_state,
+                "can_reroll": False,
+                "reroll_price": 0,
+                "offers": [offer],
+            }
+            with mock.patch.object(
+                self.neural,
+                "_scan_states",
+                return_value=torch.tensor([0.0, 0.0], dtype=torch.float32),
+            ):
+                res = self.neural.decide_shop(lock_req)
+            self.assertEqual(
+                res["action"],
+                expected,
+                (kind, advisor, would_combine, price),
+            )
+
+    def test_3_neural_upgrade_pasha_reroll_rules(self):
+        state = self._state(gold=80)
+        good_offer = {
+            "index": 0,
+            "id": "upgrade_good",
+            "tier": 1,
+            "advisor_score": 8.0,
+            "can_pick": True,
+            "effects": [],
+        }
+        req = {
+            "type": "decide_upgrade",
+            "run_id": "pasha-upgrade-test",
+            "build_state": state,
+            "can_reroll": True,
+            "reroll_price": 5,
+            "offers": [good_offer],
+        }
+        with mock.patch.object(
+            self.neural,
+            "_scan_states",
+            return_value=torch.tensor([0.0, -0.05], dtype=torch.float32),
+        ):
+            res = self.neural.decide_upgrade(req)
+        self.assertEqual(res["action"], "pick")
+        self.assertEqual(res["index"], 0)
+
+        weak_offers = [
+            {
+                "index": 0,
+                "id": "upgrade_weak_0",
+                "tier": 0,
+                "advisor_score": 0.0,
+                "can_pick": True,
+                "effects": [],
+            },
+            {
+                "index": 1,
+                "id": "upgrade_weak_1",
+                "tier": 0,
+                "advisor_score": -1.0,
+                "can_pick": True,
+                "effects": [],
+            },
+        ]
+        req["offers"] = weak_offers
+        with mock.patch.object(
+            self.neural,
+            "_scan_states",
+            return_value=torch.tensor([0.0, -0.02, -0.03], dtype=torch.float32),
+        ):
+            res = self.neural.decide_upgrade(req)
+        self.assertEqual(res["action"], "reroll")
+        self.assertEqual(res["index"], -1)
+
+    def test_4_neural_crate_recycles_off_plan_weapon(self):
+        item = {
+            "kind": "weapon",
+            "id": "weapon_smg_1",
+            "weapon_id": "weapon_smg",
+            "tier": 0,
+            "type": "ranged",
+            "sets": ["set_gun"],
+            "base_damage": 6.0,
+            "cooldown": 0.4,
+            "range": 180.0,
+            "scaling": [["stat_ranged_damage", 1.0]],
+            "effects": [],
+            "advisor_score": -1.0,
+            "recycle_gold": 5,
+        }
+        req = {
+            "type": "decide_crate",
+            "run_id": "pasha-crate-test",
+            "build_state": self._state(gold=50),
+            "item": item,
+        }
+        with mock.patch.object(
+            self.neural,
+            "_scan_states",
+            return_value=torch.tensor([0.05, 0.0], dtype=torch.float32),
+        ):
+            res = self.neural.decide_crate(req)
+        self.assertEqual(res["action"], "recycle")
 
 
 if __name__ == "__main__":

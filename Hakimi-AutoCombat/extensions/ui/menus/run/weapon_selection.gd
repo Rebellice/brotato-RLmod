@@ -13,6 +13,7 @@ extends "res://ui/menus/run/weapon_selection.gd"
 
 const Coop = preload("res://mods-unpacked/Hakimi-AutoCombat/extensions/ui/menus/run/coop_mouse_select.gd")
 const OnlineCompat = preload("res://mods-unpacked/Hakimi-AutoCombat/online_compat.gd")
+const ShopAdvisor = preload("res://mods-unpacked/Hakimi-AutoCombat/shopping/shop_advisor.gd")
 
 var _active_outline = null
 
@@ -124,13 +125,17 @@ func _autoplay_select() -> void:
 	var els = _autoplay_elements(pi)
 	if els.empty():
 		return
+	var ch = RunData.get_player_character(pi)
+	var char_id = str(ch.my_id) if (ch != null and ("my_id" in ch)) else ""
+	var plan = ShopAdvisor.get_plan(char_id)
 	var options = []
 	for el in els:
+		var wsc = float(ShopAdvisor.score_weapon(el.item, plan, pi)) if (el.item is WeaponData) else 0.0
 		options.push_back({"id": str(el.item.my_id), "label": tr(el.item.name),
 			"icon": {"game": "brotato", "kind": "weapon", "id": str(el.item.my_id)},
-			"meta": {"advisor_score": 0.0}})
+			"meta": {"advisor_score": wsc}})
 	var opts = get_node_or_null("/root/HakimiAutobattlerOptions")
-	var choice = opts.ask_provider("weapon", options, {"player": pi, "title": "Pick a starting weapon"})
+	var choice = opts.ask_provider("weapon", options, {"player": pi, "character_id": char_id, "title": "Pick a starting weapon"})
 	if choice is GDScriptFunctionState:
 		choice = yield(choice, "completed")
 	if not is_inside_tree() or (pi < _has_player_selected.size() and _has_player_selected[pi]):

@@ -24,6 +24,7 @@ from ..features import (
 from ..models.joint_value_net import JointBuildValueNet
 from .collector_policy import (
     AVOID_HEXTECH_IDS,
+    CHAR_WEAPON_PREFS,
     DEFAULT_TARGET_CHARS,
     DEFAULT_WEAPON_PREFS,
     CollectorPolicy,
@@ -511,6 +512,12 @@ class NeuralAfterstatePolicy:
         can_reroll = _as_bool(req.get("can_reroll", False))
         reroll_price = max(0.0, _finite(req.get("reroll_price", 0.0), 0.0))
         reroll_affordable = can_reroll and gold + 1e-9 >= reroll_price
+        min_buy = _finite(req.get("min_buy", 2.0), 2.0)
+        reroll_keep = max(0.0, _finite(req.get("reroll_keep", 5.0), 5.0))
+        max_rerolls = max(1, int(_finite(req.get("max_rerolls", 15), 15)))
+        rerolls_used = max(0, int(_finite(req.get("rerolls_used", 0), 0)))
+        ctx = self._prior_policy._build_context(build_state)
+        blend = max(self.prior_blend, 0.25)
 
         parsed: list[dict[str, Any]] = []
         for pos, offer in enumerate(offers):
@@ -522,6 +529,9 @@ class NeuralAfterstatePolicy:
                     "price": price,
                     "can_buy": _as_bool(offer.get("can_buy", False)),
                     "locked": _as_bool(offer.get("locked", False)),
+                    "kind": str(offer.get("kind", "") or "").lower(),
+                    "advisor": _finite(offer.get("advisor_score", 0.0), 0.0),
+                    "would_combine": _as_bool(offer.get("would_combine", False)),
                 }
             )
         if not parsed:
@@ -533,7 +543,16 @@ class NeuralAfterstatePolicy:
             if item["can_buy"] and gold + 1e-9 >= item["price"]
         ]
         lockables = [
-            item for item in parsed if (not item["can_buy"]) and (not item["locked"])
+            item
+            for item in parsed
+            if (not item["can_buy"])
+            and (not item["locked"])
+            and item["kind"] == "weapon"
+            and (
+                item["advisor"] >= 28.0
+                or (item["would_combine"] and item["advisor"] >= 0.0)
+            )
+            and item["price"] <= gold + 70.0
         ]
 
         states: list[Mapping[str, Any]] = [build_state]
@@ -550,54 +569,97 @@ class NeuralAfterstatePolicy:
         lock_offset = 1 + len(buyables)
         lock_deltas = [float(values[lock_offset + i]) - baseline - 0.08 for i in range(len(lockables))]
 
-        best_buy_idx: int | None = None
-        best_buy_score = -float("inf")
-        for i, delta in enumerate(buy_deltas):
-            if delta > best_buy_score:
-                best_buy_score = delta
-                best_buy_idx = i
-        best_lock_idx: int | None = None
-        best_lock_score = -float("inf")
-        for i, delta in enumerate(lock_deltas):
-            if delta > best_lock_score:
-                best_lock_score = delta
-                best_lock_idx = i
+        eligible_buys: list[tuple[dict[str, Any], float]] = []
+        for i, item in enumerate(buyables):
+            offer = item["offer"]
+            advisor = item["advisor"]
+            kind = item["kind"]
+            would_combine = item["would_combine"]
+            synergy = self._prior_policy._offer_synergy(offer, ctx)
+            pasha_raw = advisor + synergy
+            if item["locked"] and advisor >= 0.0:
+                prior_term = 1.5 + 0.5 * math.tanh(max(0.0, pasha_raw) / 15.0)
+            elif kind == "weapon" and advisor < 0.0:
+                prior_term = -1.2
+            elif would_combine and advisor >= 0.0:
+                prior_term = 1.1 + 0.3 * math.tanh(pasha_raw / 30.0)
+            elif pasha_raw >= min_buy:
+                prior_term = 0.25 + 0.75 * math.tanh(pasha_raw / 15.0)
+            else:
+                prior_term = 0.15 * math.tanh(pasha_raw / 10.0) - 0.15
+            neural_delta = float(buy_deltas[i])
+            buy_score = neural_delta + blend * prior_term
+            eligible = buy_score > 0.0 and not (
+                kind == "weapon" and advisor < 0.0 and neural_delta < 1.0
+            )
+            if eligible:
+                eligible_buys.append((item, float(buy_score)))
+
+        eligible_locks: list[tuple[dict[str, Any], float]] = []
+        for i, item in enumerate(lockables):
+            advisor = item["advisor"]
+            neural_delta = float(lock_deltas[i])
+            lock_score = neural_delta + blend * (
+                0.45 + 0.35 * math.tanh(advisor / 40.0)
+            )
+            if lock_score > 0.0:
+                eligible_locks.append((item, float(lock_score)))
+
+        reroll_ok = (
+            reroll_affordable
+            and rerolls_used < max_rerolls
+            and (
+                reroll_price <= 0.0
+                or (
+                    gold - reroll_price >= max(reroll_keep, 10.0)
+                    and reroll_price <= 0.45 * gold
+                )
+            )
+        )
+        reroll_score = float(-0.5 * reroll_price / max(gold, 1.0))
 
         candidates: list[dict[str, Any]] = [
             {"action": "go", "index": -1, "score": 0.0}
         ]
-        for i, item in enumerate(buyables):
+        for item, score in eligible_buys:
             candidates.append(
-                {"action": "buy", "index": int(item["index"]), "score": float(buy_deltas[i])}
+                {"action": "buy", "index": int(item["index"]), "score": score}
             )
-        for i, item in enumerate(lockables):
+        for item, score in eligible_locks:
             candidates.append(
-                {"action": "lock", "index": int(item["index"]), "score": float(lock_deltas[i])}
+                {"action": "lock", "index": int(item["index"]), "score": score}
             )
-        if reroll_affordable:
+        if reroll_ok:
             candidates.append(
-                {"action": "reroll", "index": -1, "score": float(-0.5 * reroll_price / max(gold, 1.0))}
+                {"action": "reroll", "index": -1, "score": reroll_score}
             )
 
-        # Prefer positive-value buys, then positive-value locks, then reroll/go.
-        if best_buy_idx is not None and best_buy_score > 0.0 and best_buy_score >= best_lock_score:
-            choice = {"action": "buy", "index": int(buyables[best_buy_idx]["index"]), "score": best_buy_score}
-        elif (
-            best_lock_idx is not None
-            and best_lock_score > 0.0
-            and best_lock_score > max(0.0, best_buy_score if best_buy_idx is not None else -float("inf"))
-        ):
-            choice = {"action": "lock", "index": int(lockables[best_lock_idx]["index"]), "score": best_lock_score}
-        elif reroll_affordable:
-            choice = {"action": "reroll", "index": -1, "score": -0.02}
+        if eligible_buys:
+            best_item, best_score = max(eligible_buys, key=lambda entry: entry[1])
+            choice = {
+                "action": "buy",
+                "index": int(best_item["index"]),
+                "score": float(best_score),
+            }
+        elif eligible_locks:
+            best_item, best_score = max(eligible_locks, key=lambda entry: entry[1])
+            choice = {
+                "action": "lock",
+                "index": int(best_item["index"]),
+                "score": float(best_score),
+            }
+        elif reroll_ok:
+            choice = {"action": "reroll", "index": -1, "score": reroll_score}
         else:
             choice = {"action": "go", "index": -1, "score": 0.0}
 
         explored = False
         if self.epsilon > 0.0 and self.rng.random() < self.epsilon:
-            alternatives = list(candidates)
-            alternative = self.rng.choice(alternatives)
-            explored = alternative["action"] != choice["action"] or alternative["index"] != choice["index"]
+            alternative = self.rng.choice(candidates)
+            explored = (
+                alternative["action"] != choice["action"]
+                or alternative["index"] != choice["index"]
+            )
             choice = alternative
 
         return {
@@ -645,10 +707,30 @@ class NeuralAfterstatePolicy:
         values = self._scan_states(states).detach().cpu().numpy().reshape(-1).tolist()
         baseline = float(values[0]) if values else 0.0
         deltas = [float(values[1 + i]) - baseline for i in range(len(parsed))]
-        best_pos = max(range(len(deltas)), key=lambda i: deltas[i])
-        best_delta = float(deltas[best_pos])
+        ctx = self._prior_policy._build_context(build_state)
+        blend = max(self.prior_blend, 0.25)
+        pasha_raws: list[float] = []
+        blended: list[float] = []
+        for i, item in enumerate(parsed):
+            offer = item["offer"]
+            advisor = _finite(offer.get("advisor_score", 0.0), 0.0)
+            synergy = self._prior_policy._offer_synergy(offer, ctx)
+            pasha_raw = advisor + synergy
+            pasha_raws.append(pasha_raw)
+            blended.append(deltas[i] + blend * math.tanh(pasha_raw / 10.0))
+        best_pasha_raw = max(pasha_raws)
+        best_delta = max(deltas)
 
-        if reroll_allowed and best_delta <= 0.01:
+        should_reroll = reroll_allowed and (
+            (reroll_price <= 0.0 and best_pasha_raw < 4.0)
+            or (
+                best_pasha_raw <= 0.5
+                and best_delta <= 0.0
+                and gold - reroll_price >= 25.0
+                and reroll_price <= max(10.0, 0.20 * gold)
+            )
+        )
+        if should_reroll:
             return {
                 "action": "reroll",
                 "index": -1,
@@ -656,13 +738,13 @@ class NeuralAfterstatePolicy:
                 "score": float(best_delta),
             }
 
-        choice_pos, explored = self._sample_index(deltas)
+        choice_pos, explored = self._sample_index(blended)
         chosen = parsed[choice_pos]
         return {
             "action": "pick",
             "index": int(chosen["index"]),
             "explore": bool(explored),
-            "score": float(deltas[choice_pos]),
+            "score": float(blended[choice_pos]),
         }
 
     def decide_crate(self, req: Mapping[str, Any]) -> dict[str, Any]:
@@ -687,8 +769,16 @@ class NeuralAfterstatePolicy:
             recycle_state["gold"] = float(new_gold)
 
         values = self._scan_states([take_state, recycle_state]).detach().cpu().numpy().reshape(-1).tolist()
-        take_score = float(values[0]) if values else 0.0
+        raw_take_score = float(values[0]) if values else 0.0
         recycle_score = float(values[1]) if len(values) > 1 else 0.0
+        advisor = _finite(item.get("advisor_score", 0.0), 0.0)
+        kind = str(item.get("kind", "item") or "item").lower()
+        blend = max(self.prior_blend, 0.25)
+        if kind == "weapon" and advisor < 0.0:
+            take_prior = -1.2
+        else:
+            take_prior = 0.25 * math.tanh(max(0.0, advisor) / 10.0) + 0.08
+        take_score = raw_take_score + blend * take_prior
         action = "take" if take_score >= recycle_score else "recycle"
         explored = False
         if self.epsilon > 0.0 and self.rng.random() < self.epsilon:
@@ -730,10 +820,32 @@ class NeuralAfterstatePolicy:
                 return {"action": "pick", "index": int(idx)}
 
         if kind == "weapon":
+            char_id = str(req.get("character_id", "") or "")
+
+            def _matches_pref(raw: Mapping[str, Any], pref: str) -> bool:
+                opt_id = str(raw.get("id", "") or "").lower()
+                return opt_id == pref or opt_id.startswith(pref + "_") or opt_id.startswith(pref)
+
+            for pref in CHAR_WEAPON_PREFS.get(char_id, ()):
+                for pos, raw in options:
+                    advisor = _finite(raw.get("advisor_score", 0.0), 0.0)
+                    if advisor < 0.0:
+                        continue
+                    if _matches_pref(raw, pref):
+                        return {"action": "pick", "index": int(self._offer_index(raw, pos))}
+            best_pos: int | None = None
+            best_advisor = 0.0
+            for pos, raw in options:
+                advisor = _finite(raw.get("advisor_score", 0.0), 0.0)
+                if advisor > best_advisor:
+                    best_advisor = advisor
+                    best_pos = pos
+            if best_pos is not None:
+                pos, raw = options[best_pos]
+                return {"action": "pick", "index": int(self._offer_index(raw, pos))}
             for pref in DEFAULT_WEAPON_PREFS:
                 for pos, raw in options:
-                    opt_id = str(raw.get("id", "") or "").lower()
-                    if opt_id == pref or opt_id.startswith(pref + "_") or opt_id.startswith(pref):
+                    if _matches_pref(raw, pref):
                         return {"action": "pick", "index": int(self._offer_index(raw, pos))}
             pos, raw = options[0]
             return {"action": "pick", "index": int(self._offer_index(raw, pos))}

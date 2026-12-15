@@ -765,8 +765,11 @@ func _decide_menu(kind: String, options: Array, ctx: Dictionary) -> int:
 			continue
 		var entry = {"index": i, "id": str(o.get("id", ""))}
 		var meta = o.get("meta", {})
-		if typeof(meta) == TYPE_DICTIONARY and meta.has("danger"):
-			entry["danger"] = int(meta["danger"])
+		if typeof(meta) == TYPE_DICTIONARY:
+			if meta.has("danger"):
+				entry["danger"] = int(meta["danger"])
+			if meta.has("advisor_score"):
+				entry["advisor_score"] = float(meta["advisor_score"])
 		offers.push_back(entry)
 	if offers.empty():
 		return -1
@@ -777,6 +780,8 @@ func _decide_menu(kind: String, options: Array, ctx: Dictionary) -> int:
 	}
 	if ctx.has("player"):
 		payload["player_index"] = int(ctx.get("player", 0))
+	if ctx.has("character_id"):
+		payload["character_id"] = str(ctx.get("character_id", ""))
 	var resp = request_sync(payload, 180)
 	if resp.empty():
 		return -1
@@ -855,6 +860,10 @@ func _decide_shop(options: Array, ctx: Dictionary) -> int:
 		"reroll_price": reroll_price,
 		"rerolls_used": rerolls_used,
 		"can_reroll": can_reroll,
+		"min_buy": float(ctx.get("min_buy", 2.0)),
+		"reroll_keep": int(ctx.get("reroll_keep", 5)),
+		"max_rerolls": int(ctx.get("max_rerolls", 15)),
+		"gold_floor": int(ctx.get("gold_floor", 0)),
 		"offers": offers
 	}
 	var resp = request_sync(payload, 180)

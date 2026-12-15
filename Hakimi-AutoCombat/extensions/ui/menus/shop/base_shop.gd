@@ -920,6 +920,10 @@ func _vote_shop_player(pi, plan, gold_floor) -> void:
 				"can_reroll": can_reroll, "rerolls_used": rerolls, "reroll_price": price}})
 		var ctx = {"player": pi, "wave": RunData.current_wave, "gold": gold, "round": rounds,
 			"reroll_price": price, "rerolls_used": rerolls, "can_reroll": can_reroll,
+			"min_buy": float(plan.get("min_buy", 2.0)),
+			"reroll_keep": int(plan.get("reroll_keep", 5)),
+			"max_rerolls": int(plan.get("max_rerolls", 15)),
+			"gold_floor": int(gold_floor),
 			"title": "商店：第 %d 波，%d 材料" % [RunData.current_wave, gold]}
 		var choice = opts_node.ask_provider("shop", options, ctx)
 		if choice is GDScriptFunctionState:
