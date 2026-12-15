@@ -12,4 +12,6 @@ Hakimi-ML/data/episodes/
 Hakimi-ML/data/episodes_d5/
 Hakimi-ML/data/episodes_smoke/
 Hakimi-ML/data_eval_*/
+Hakimi-ML/data_rl/
 Hakimi-ML/checkpoints/*.pt
+Hakimi-ML/checkpoints_rl/*.pt

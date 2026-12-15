@@ -173,8 +173,10 @@ class CollectorPolicy:
         target_chars: Sequence[str] | None = None,
         target_danger: int = 5,
         rng: random.Random | None = None,
+        explore_weapons: bool = False,
     ) -> None:
         self.catalog = catalog if catalog is not None else load_catalog()
+        self.explore_weapons = bool(explore_weapons)
         self.epsilon = max(0.0, min(1.0, _finite(epsilon, 0.15)))
         self.temperature = max(1e-6, _finite(temperature, 1.0))
         self.target_chars = (
@@ -1048,6 +1050,15 @@ class CollectorPolicy:
 
         if kind == "weapon":
             char_id = str(req.get("character_id", "") or "")
+            if self.explore_weapons:
+                non_trap = [
+                    (pos, raw)
+                    for pos, raw in opts
+                    if _finite(raw.get("advisor_score", 0.0), 0.0) >= 0.0
+                ]
+                pool = non_trap if non_trap else opts
+                pos, raw = self.rng.choice(pool)
+                return {"action": "pick", "index": int(self._offer_index(raw, pos))}
 
             def _matches_pref(raw: Mapping[str, Any], pref: str) -> bool:
                 opt_id = str(raw.get("id", "") or "").lower()

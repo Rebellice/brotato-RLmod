@@ -62,6 +62,8 @@ class HakimiMLServer:
         max_runs: int = 0,
         checkpoint: str | Path | None = None,
         prior_blend: float = 0.20,
+        wean_alpha: float = 0.0,
+        explore_weapons: bool = False,
         data_dir: str | Path | None = None,
         catalog: HextechCatalog | None = None,
         policy: CollectorPolicy | None = None,
@@ -86,6 +88,8 @@ class HakimiMLServer:
         self.max_runs = max(0, int(max_runs))
         self.checkpoint = str(checkpoint) if checkpoint else None
         self.prior_blend = float(prior_blend)
+        self.wean_alpha = float(wean_alpha)
+        self.explore_weapons = bool(explore_weapons)
         self._waves_seen = 0
         self._runs_completed = 0
         self._run_wins = 0
@@ -102,6 +106,22 @@ class HakimiMLServer:
         self.catalog = catalog if catalog is not None else load_catalog()
         if policy is not None:
             self.policy = policy
+        elif self.mode in ("rl_collect", "rl_eval"):
+            from .policies.rl_policy import PureRLPolicy
+
+            if not self.checkpoint:
+                raise ValueError(f"mode {self.mode!r} requires a --checkpoint path")
+            eval_mode = self.mode == "rl_eval"
+            self.policy = PureRLPolicy(
+                self.catalog,
+                self.checkpoint,
+                device="auto",
+                temperature=0.0 if eval_mode else self.temperature,
+                epsilon=0.0 if eval_mode else self.epsilon,
+                wean_alpha=self.wean_alpha,
+                target_chars=self.target_chars,
+                target_danger=self.target_danger,
+            )
         elif self.mode in ("neural_collect", "eval"):
             from .policies.neural_policy import NeuralAfterstatePolicy
 
@@ -124,6 +144,7 @@ class HakimiMLServer:
                     temperature=0.0,
                     target_chars=self.target_chars,
                     target_danger=self.target_danger,
+                    explore_weapons=self.explore_weapons,
                 )
             else:
                 raise ValueError("mode 'neural_collect' requires a --checkpoint path")
@@ -134,6 +155,7 @@ class HakimiMLServer:
                 temperature=self.temperature,
                 target_chars=self.target_chars,
                 target_danger=self.target_danger,
+                explore_weapons=self.explore_weapons,
             )
 
         self._server: asyncio.AbstractServer | None = None
@@ -623,9 +645,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Hakimi-ML NDJSON TCP server")
     parser.add_argument("--host", default=DEFAULT_HOST)
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
-    parser.add_argument("--mode", default="collect", choices=["collect", "eval", "neural_collect"])
+    parser.add_argument(
+        "--mode",
+        default="collect",
+        choices=["collect", "eval", "neural_collect", "rl_collect", "rl_eval"],
+    )
     parser.add_argument("--checkpoint", default=None)
     parser.add_argument("--prior-blend", dest="prior_blend", type=float, default=0.20)
+    parser.add_argument("--wean-alpha", dest="wean_alpha", type=float, default=0.0)
+    parser.add_argument("--explore-weapons", dest="explore_weapons", action="store_true")
     parser.add_argument("--max-runs", dest="max_runs", type=int, default=0)
     parser.add_argument("--max-waves", dest="max_waves", type=int, default=0)
     parser.add_argument("--time-scale", dest="time_scale", type=float, default=4.0)
@@ -659,6 +687,8 @@ async def _run_server(args: argparse.Namespace) -> None:
         max_runs=args.max_runs,
         checkpoint=args.checkpoint,
         prior_blend=args.prior_blend,
+        wean_alpha=args.wean_alpha,
+        explore_weapons=args.explore_weapons,
     )
     await server.start()
     print(

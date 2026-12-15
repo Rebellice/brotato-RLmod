@@ -770,6 +770,12 @@ func _decide_menu(kind: String, options: Array, ctx: Dictionary) -> int:
 				entry["danger"] = int(meta["danger"])
 			if meta.has("advisor_score"):
 				entry["advisor_score"] = float(meta["advisor_score"])
+			if meta.has("weapon_id"):
+				entry["weapon_id"] = str(meta["weapon_id"])
+			if meta.has("type"):
+				entry["type"] = str(meta["type"])
+			if meta.has("sets"):
+				entry["sets"] = meta["sets"]
 		offers.push_back(entry)
 	if offers.empty():
 		return -1

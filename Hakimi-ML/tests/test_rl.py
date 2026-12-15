@@ -1,0 +1,1001 @@
+"""Tests for the true reward-driven offline-to-online RL system."""
+
+from __future__ import annotations
+
+import copy
+import json
+import math
+import random
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import numpy as np
+import torch
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from brotato_ml import rewards
+from brotato_ml.catalog import load_catalog
+from brotato_ml.features import apply_hypothetical_starting_weapon, encode_build_state
+from brotato_ml.models.rl_agent_net import BuildRLNet, compute_iql_loss, expectile_loss
+from brotato_ml.policies.collector_policy import AVOID_HEXTECH_IDS, CollectorPolicy
+from brotato_ml.policies.rl_policy import PureRLPolicy
+from brotato_ml.rl_dataset import (
+    RLTransitionDataset,
+    collate_rl_batch,
+    extract_meta_feats,
+    load_rl_transitions,
+    split_rl_transitions_by_run,
+)
+from scripts import train_rl
+
+_STATE: dict = {}
+
+
+def make_state(catalog, character_id: str, wave: int = 1, gold: int = 80, danger: int = 6) -> dict:
+    aug_id = str(catalog.augments[0]["id"])
+    return {
+        "character_id": character_id,
+        "wave": wave,
+        "danger": danger,
+        "gold": gold,
+        "hp_cur": 32,
+        "hp_max": 32,
+        "stats": {
+            "stat_max_hp": 14,
+            "stat_hp_regen": 2,
+            "stat_lifesteal": 1,
+            "stat_damage": 5,
+            "stat_melee_damage": 6,
+            "stat_ranged_damage": 0,
+            "stat_elemental_damage": 0,
+            "stat_attack_speed": 20,
+            "stat_crit_chance": 8,
+            "stat_engineering": 0,
+            "stat_range": -10,
+            "stat_armor": 3,
+            "stat_dodge": 10,
+            "stat_speed": 10,
+            "stat_luck": 5,
+            "stat_harvesting": 8,
+            "stat_xp_gain": 0,
+            "stat_pickup_range": 0,
+            "stat_items_price": 0,
+            "stat_curse": 0,
+        },
+        "weapons": [
+            {
+                "my_id": "weapon_smg_1",
+                "weapon_id": "weapon_smg",
+                "tier": 0,
+                "type": "ranged",
+                "sets": ["set_gun"],
+                "base_damage": 3.0,
+                "cooldown": 0.07,
+                "range": 400.0,
+                "scaling": [["stat_ranged_damage", 0.5]],
+            }
+        ],
+        "weapon_slots": 6,
+        "items": {"item_coffee": 1},
+        "hextech": [{"id": aug_id, "tier": "gold", "stacks": 1}],
+        "next_wave": {"wave": wave + 1, "is_elite": False, "is_boss": False, "is_horde": False},
+        "last_wave": {"damage_taken": 2.0, "hits_taken": 1, "gold_earned": 30.0},
+    }
+
+
+def write_synthetic_rl_episodes(episodes_dir: Path, catalog) -> None:
+    episodes_dir.mkdir(parents=True, exist_ok=True)
+    aug_ids = [str(a["id"]) for a in catalog.augments[:10]]
+    configs = [
+        ("rl-run-1", "character_well_rounded", 3, True, 6),
+        ("rl-run-2", "character_brawler", 2, False, 6),
+        ("rl-run-3", "character_mage", 2, False, 6),
+        ("rl-run-4", "character_well_rounded", 1, False, 6),
+        ("rl-run-danger1", "character_mage", 2, False, 1),
+    ]
+    menu_weapons = [
+        "weapon_torch_1",
+        "weapon_smg_1",
+        "weapon_fist_1",
+        "weapon_wand_1",
+        "weapon_lightning_shiv_1",
+        "weapon_claw_1",
+    ]
+    for run_idx, (run_id, char_id, n_waves, won, danger) in enumerate(configs):
+        state = make_state(catalog, char_id, wave=1, gold=70, danger=danger)
+        records: list[dict] = []
+        # Starting weapon menu decision before run_start (as in live logs).
+        options = [
+            {"index": i, "id": menu_weapons[(run_idx + i) % len(menu_weapons)]}
+            for i in range(4)
+        ]
+        records.append(
+            {
+                "type": "decide_menu",
+                "event": "decide_menu",
+                "req_id": 1,
+                "run_id": run_id,
+                "kind": "weapon",
+                "build_state": None,
+                "request": {
+                    "type": "decide_menu",
+                    "kind": "weapon",
+                    "options": options,
+                    "run_id": run_id,
+                },
+                "response": {"action": "pick", "index": options[run_idx % len(options)]["index"]},
+                "action": "pick",
+                "index": options[run_idx % len(options)]["index"],
+            }
+        )
+        records.append(
+            {
+                "type": "run_start",
+                "event": "run_start",
+                "req_id": 2,
+                "run_id": run_id,
+                "character_id": char_id,
+                "danger": danger,
+                "starting_weapon": menu_weapons[run_idx % len(menu_weapons)],
+                "hextech_installed": True,
+                "time_scale": 4.0,
+            }
+        )
+        for wave in range(1, n_waves + 1):
+            state = copy.deepcopy(state)
+            state["wave"] = wave
+            state["gold"] = 70
+            build_state = copy.deepcopy(state)
+            hex_offers = [
+                {
+                    "index": i,
+                    "id": aug_ids[(run_idx + wave + i) % len(aug_ids)],
+                    "tier": "gold",
+                    "can_pick": True,
+                    "can_reroll": True,
+                }
+                for i in range(3)
+            ]
+            hex_action = "pick" if (run_idx + wave) % 3 != 0 else "reroll"
+            hex_req = {
+                "type": "decide_hextech",
+                "req_id": 10 + wave * 20 + 1,
+                "run_id": run_id,
+                "build_state": copy.deepcopy(build_state),
+                "tier": "gold",
+                "rerolls_left": 3,
+                "offers": hex_offers,
+            }
+            records.append(
+                {
+                    "type": "decide_hextech",
+                    "event": "decide_hextech",
+                    "req_id": hex_req["req_id"],
+                    "run_id": run_id,
+                    "build_state": copy.deepcopy(build_state),
+                    "request": hex_req,
+                    "response": {"action": hex_action, "index": 0, "explore": False, "score": 0.1},
+                    "action": hex_action,
+                    "index": 0,
+                }
+            )
+
+            shop_offers = [
+                {
+                    "index": 0,
+                    "kind": "item",
+                    "id": "item_coffee",
+                    "tier": 0,
+                    "price": 10,
+                    "locked": False,
+                    "can_buy": True,
+                    "would_combine": False,
+                    "advisor_score": 12.0,
+                    "effects": [["stat_attack_speed", 5.0]],
+                },
+                {
+                    "index": 1,
+                    "kind": "weapon",
+                    "id": "weapon_fist_2",
+                    "weapon_id": "weapon_fist",
+                    "tier": 1,
+                    "type": "melee",
+                    "sets": ["set_unarmed"],
+                    "base_damage": 8.0,
+                    "cooldown": 0.65,
+                    "range": 125.0,
+                    "scaling": [["stat_melee_damage", 1.0]],
+                    "price": 35,
+                    "locked": False,
+                    "can_buy": False,
+                    "would_combine": False,
+                    "advisor_score": 9.0,
+                    "effects": [["stat_melee_damage", 1.0]],
+                },
+            ]
+            shop_cycle = (run_idx + wave) % 3
+            shop_action = ["buy", "reroll", "go"][shop_cycle]
+            shop_req = {
+                "type": "decide_shop",
+                "req_id": 10 + wave * 20 + 2,
+                "run_id": run_id,
+                "build_state": copy.deepcopy(build_state),
+                "reroll_price": 6,
+                "rerolls_used": 0,
+                "can_reroll": True,
+                "offers": shop_offers,
+            }
+            records.append(
+                {
+                    "type": "decide_shop",
+                    "event": "decide_shop",
+                    "req_id": shop_req["req_id"],
+                    "run_id": run_id,
+                    "build_state": copy.deepcopy(build_state),
+                    "request": shop_req,
+                    "response": {
+                        "action": shop_action,
+                        "index": 0 if shop_action == "buy" else -1,
+                        "explore": False,
+                        "score": 0.2,
+                    },
+                    "action": shop_action,
+                    "index": 0 if shop_action == "buy" else -1,
+                }
+            )
+
+            up_offers = [
+                {
+                    "index": 0,
+                    "id": "upgrade_armor_1",
+                    "tier": 1,
+                    "advisor_score": 6.0,
+                    "can_pick": True,
+                    "effects": [["stat_armor", 2.0]],
+                },
+                {
+                    "index": 1,
+                    "id": "upgrade_damage_1",
+                    "tier": 1,
+                    "advisor_score": 7.0,
+                    "can_pick": True,
+                    "effects": [["stat_damage", 5.0]],
+                },
+            ]
+            up_action = "pick" if (run_idx + wave) % 4 != 0 else "reroll"
+            up_req = {
+                "type": "decide_upgrade",
+                "req_id": 10 + wave * 20 + 3,
+                "run_id": run_id,
+                "build_state": copy.deepcopy(build_state),
+                "reroll_price": 3,
+                "can_reroll": True,
+                "offers": up_offers,
+            }
+            records.append(
+                {
+                    "type": "decide_upgrade",
+                    "event": "decide_upgrade",
+                    "req_id": up_req["req_id"],
+                    "run_id": run_id,
+                    "build_state": copy.deepcopy(build_state),
+                    "request": up_req,
+                    "response": {"action": up_action, "index": 0 if up_action == "pick" else -1, "explore": False, "score": 0.1},
+                    "action": up_action,
+                    "index": 0 if up_action == "pick" else -1,
+                }
+            )
+
+            crate_action = "take" if (run_idx + wave) % 2 == 0 else "recycle"
+            crate_req = {
+                "type": "decide_crate",
+                "req_id": 10 + wave * 20 + 4,
+                "run_id": run_id,
+                "build_state": copy.deepcopy(build_state),
+                "item": {
+                    "kind": "item",
+                    "id": "item_lumberjack_shirt",
+                    "tier": 0,
+                    "recycle_gold": 6,
+                    "advisor_score": 4.0,
+                    "effects": [["stat_max_hp", 2.0]],
+                },
+            }
+            records.append(
+                {
+                    "type": "decide_crate",
+                    "event": "decide_crate",
+                    "req_id": crate_req["req_id"],
+                    "run_id": run_id,
+                    "build_state": copy.deepcopy(build_state),
+                    "request": crate_req,
+                    "response": {"action": crate_action, "explore": False, "score": 0.1},
+                    "action": crate_action,
+                }
+            )
+
+            if wave == n_waves:
+                result = "won" if won else "lost"
+            else:
+                result = "ok"
+            records.append(
+                {
+                    "type": "wave_end",
+                    "event": "wave_end",
+                    "req_id": 10 + wave * 20 + 5,
+                    "run_id": run_id,
+                    "wave": wave,
+                    "result": result,
+                    "damage_taken": float(wave * 2 + run_idx),
+                    "hits_taken": 1,
+                    "gold_earned": float(30 + wave * 5),
+                    "build_state": copy.deepcopy(state),
+                }
+            )
+
+        final_state = copy.deepcopy(state)
+        final_state["wave"] = n_waves
+        records.append(
+            {
+                "type": "run_end",
+                "event": "run_end",
+                "req_id": 9999,
+                "run_id": run_id,
+                "won": bool(won),
+                "final_wave": n_waves,
+                "character_id": char_id,
+                "danger": danger,
+                "final_build_state": final_state,
+            }
+        )
+        with (episodes_dir / f"{run_id}.jsonl").open("w", encoding="utf-8") as handle:
+            for rec in records:
+                handle.write(json.dumps(rec) + "\n")
+
+
+def setUpModule() -> None:
+    tmp = tempfile.TemporaryDirectory()
+    episodes_dir = Path(tmp.name) / "episodes_rl"
+    out_dir = Path(tmp.name) / "checkpoints_rl"
+    catalog = load_catalog()
+    write_synthetic_rl_episodes(episodes_dir, catalog)
+    train_rl.main(
+        [
+            "--episodes-dirs",
+            str(episodes_dir),
+            "--out-dir",
+            str(out_dir),
+            "--target-danger",
+            "6",
+            "--epochs",
+            "3",
+            "--batch-size",
+            "16",
+            "--d-model",
+            "64",
+            "--dropout",
+            "0.20",
+            "--seed",
+            "42",
+            "--device",
+            "auto",
+        ]
+    )
+    _STATE.update(
+        {
+            "tmpdir": tmp,
+            "episodes_dir": episodes_dir,
+            "out_dir": out_dir,
+            "catalog": catalog,
+            "checkpoint_path": out_dir / "rl_agent_best.pt",
+            "latest_path": out_dir / "rl_agent_latest.pt",
+            "summary_path": out_dir / "rl_train_summary.json",
+            "checkpoint": torch.load(
+                out_dir / "rl_agent_best.pt", map_location="cpu", weights_only=False
+            ),
+        }
+    )
+
+
+def tearDownModule() -> None:
+    tmp = _STATE.get("tmpdir")
+    if tmp is not None:
+        tmp.cleanup()
+
+
+class TestRewards(unittest.TestCase):
+    def test_1_wave_reward_monotonic_and_win_jackpot(self):
+        self.assertEqual(rewards.WAVE_REWARD_GAMMA, 0.96)
+        self.assertEqual(rewards.RETURN_SCALE, 10.0)
+        r1 = rewards.compute_wave_reward(1, True, False, 38.0, 0.0, 20.0)
+        r5 = rewards.compute_wave_reward(5, True, False, 110.0, 0.0, 20.0)
+        r10 = rewards.compute_wave_reward(10, True, False, 200.0, 0.0, 20.0)
+        r15 = rewards.compute_wave_reward(15, True, False, 290.0, 0.0, 20.0)
+        self.assertGreater(r15, r10)
+        self.assertGreater(r10, r5)
+        self.assertGreater(r5, r1)
+        self.assertLess(
+            rewards.compute_wave_reward(3, False, False, 0.0, 0.0, 20.0), -1.0
+        )
+        win_extra = rewards.compute_wave_reward(20, True, True, 400.0, 0.0, 20.0) - rewards.compute_wave_reward(20, True, False, 400.0, 0.0, 20.0)
+        self.assertAlmostEqual(win_extra, 40.0, places=5)
+
+    def test_2_episode_returns_discount_backup_and_jackpot(self):
+        events = [
+            {
+                "wave": 2,
+                "result": "won",
+                "won": True,
+                "gold_earned": 60.0,
+                "damage_taken": 5.0,
+                "build_state": {"hp_max": 30},
+            },
+            {
+                "wave": 1,
+                "result": "ok",
+                "gold_earned": 40.0,
+                "damage_taken": 3.0,
+                "build_state": {"hp_max": 30},
+            },
+        ]
+        returns = rewards.compute_episode_returns(events)
+        self.assertEqual(list(returns.keys()), [1, 2])
+        self.assertEqual(returns[1]["next_wave"], 2)
+        self.assertFalse(returns[1]["done"])
+        self.assertTrue(returns[2]["done"])
+        self.assertAlmostEqual(
+            returns[1]["mc_return"],
+            returns[1]["reward"] + 0.96 * returns[2]["mc_return"],
+            places=6,
+        )
+        # Win jackpot propagates into wave 1's discounted MC return.
+        self.assertGreater(returns[2]["reward"], 41.5)
+        total = rewards.episode_total_return(events)
+        self.assertAlmostEqual(
+            total, returns[1]["reward"] + returns[2]["reward"], places=6
+        )
+
+
+class TestBuildRLNetAndLoss(unittest.TestCase):
+    def test_1_forward_score_meta_and_iql_backward_finite(self):
+        catalog = _STATE["catalog"]
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        samples, _ = load_rl_transitions(
+            [_STATE["episodes_dir"]], catalog, target_danger=6
+        )
+        self.assertGreater(len(samples), 0)
+        batch = collate_rl_batch(
+            [RLTransitionDataset(samples)[i] for i in range(min(8, len(samples)))]
+        )
+        batch = {
+            key: (
+                {k: v.to(device) for k, v in val.items()}
+                if isinstance(val, dict) and val and isinstance(next(iter(val.values())), torch.Tensor)
+                else val
+            )
+            for key, val in batch.items()
+        }
+        # Move remaining tensors.
+        for key in (
+            "meta_feats",
+            "action_type",
+            "wave_reward",
+            "mc_return",
+            "done",
+            "next_survive",
+            "rem_waves",
+            "cand_mask",
+            "cand_pos",
+        ):
+            batch[key] = batch[key].to(device)
+
+        model = BuildRLNet(catalog.num_augments, d_model=64, dropout=0.20).to(device)
+        target = BuildRLNet(catalog.num_augments, d_model=64, dropout=0.20).to(device)
+        target.load_state_dict(model.state_dict())
+        outputs = model(batch["state_before"])
+        self.assertEqual(outputs["state_h"].shape, (len(batch["meta"]), 64))
+        for key in ("v", "q1", "q2", "q_min", "next_survive_logit", "rem_waves"):
+            self.assertEqual(outputs[key].shape, (len(batch["meta"]),), key)
+            self.assertTrue(torch.all(torch.isfinite(outputs[key])), key)
+        meta_q = model.score_meta_action(outputs["state_h"], batch["meta_feats"])
+        self.assertEqual(meta_q.shape, (len(batch["meta"]), 4))
+        self.assertTrue(torch.all(torch.isfinite(meta_q)))
+
+        loss, metrics = compute_iql_loss(model, target, batch)
+        self.assertTrue(torch.isfinite(loss))
+        for value in metrics.values():
+            self.assertTrue(math.isfinite(float(value)))
+        model.zero_grad()
+        loss.backward()
+        grad_count = 0
+        for param in model.parameters():
+            if param.grad is not None:
+                grad_count += 1
+                self.assertTrue(torch.all(torch.isfinite(param.grad)))
+        self.assertGreater(grad_count, 0)
+        self.assertIsNotNone(model.v_head.weight.grad)
+        self.assertIsNotNone(model.q1_head[0].weight.grad)
+        self.assertIsNotNone(model.q2_head[0].weight.grad)
+        self.assertIsNotNone(model.meta_mlp[0].weight.grad)
+        self.assertEqual(float(expectile_loss(torch.tensor([0.0])).item()), 0.0)
+
+
+class TestRLDataset(unittest.TestCase):
+    def test_1_strict_danger_filter_and_transition_extraction(self):
+        catalog = _STATE["catalog"]
+        samples, summary = load_rl_transitions(
+            [_STATE["episodes_dir"]], catalog, target_danger=6
+        )
+        self.assertEqual(summary["runs"], 4)
+        self.assertEqual(summary["wins"], 1)
+        self.assertGreaterEqual(summary["skipped_wrong_danger"], 1)
+        self.assertGreater(summary["transitions"], 0)
+        self.assertEqual(len(samples), summary["transitions"])
+        self.assertGreaterEqual(summary["unique_starting_weapons"], 2)
+        for key in (
+            "runs",
+            "wins",
+            "avg_wave",
+            "median_wave",
+            "max_wave",
+            "avg_total_return",
+            "per_char",
+            "skipped_wrong_danger",
+            "unique_starting_weapons",
+            "transitions",
+        ):
+            self.assertIn(key, summary)
+        self.assertNotIn("rl-run-danger1", {s["run_id"] for s in samples})
+
+        # cand_states preserved for pick decisions.
+        with_cands = [s for s in samples if len(s["cand_states"]) >= 2]
+        self.assertGreater(len(with_cands), 0)
+        for sample in samples[:10]:
+            self.assertEqual(sample["meta_feats"].shape, (8,))
+            self.assertTrue(np.all(np.isfinite(sample["meta_feats"])))
+            self.assertIsInstance(sample["action_type"], int)
+            self.assertIsInstance(sample["done"], bool)
+
+        meta = extract_meta_feats(
+            {"reroll_price": 0, "rerolls_left": 4, "rerolls_used": 2, "offers": [{"advisor_score": 2.0}]},
+            {"gold": 100, "wave": 10},
+        )
+        self.assertEqual(meta.shape, (8,))
+        self.assertTrue(np.all(np.isfinite(meta)))
+        self.assertAlmostEqual(float(meta[0]), 0.5, places=5)
+        self.assertAlmostEqual(float(meta[7]), 1.0, places=5)
+
+        train, val = split_rl_transitions_by_run(samples, val_frac=0.25, seed=42)
+        train_ids = {s["run_id"] for s in train}
+        val_ids = {s["run_id"] for s in val}
+        self.assertEqual(train_ids & val_ids, set())
+        self.assertGreater(len(train), 0)
+        self.assertGreater(len(val), 0)
+
+        item = RLTransitionDataset(samples)[0]
+        batch = collate_rl_batch(
+            [RLTransitionDataset(samples)[i] for i in range(min(4, len(samples)))]
+        )
+        self.assertEqual(batch["action_type"].shape, (min(4, len(samples)),))
+        self.assertIn("cand_mask", batch)
+        self.assertIn("cand_states", batch)
+
+
+class TestPureRLPolicy(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.catalog = _STATE["catalog"]
+        cls.aug_ids = [str(a["id"]) for a in cls.catalog.augments]
+        cls.policy = PureRLPolicy(
+            cls.catalog,
+            _STATE["checkpoint_path"],
+            device="auto",
+            temperature=0.0,
+            epsilon=0.0,
+            wean_alpha=0.0,
+            target_chars=[
+                "character_well_rounded",
+                "character_brawler",
+                "character_mage",
+            ],
+            target_danger=6,
+        )
+
+    def test_1_menu_weapon_difficulty_character_and_temperature_explore(self):
+        options = [
+            {"index": 0, "id": "weapon_torch_1", "advisor_score": 0.0},
+            {"index": 1, "id": "weapon_smg_2", "advisor_score": -5.0},
+            {"index": 2, "id": "weapon_taser_1", "advisor_score": 20.0},
+            {"index": 3, "id": "weapon_fist_1", "advisor_score": 0.0},
+            {"index": 4, "id": "weapon_wand_1", "advisor_score": 0.0},
+        ]
+        res = self.policy.decide_menu(
+            {
+                "type": "decide_menu",
+                "kind": "weapon",
+                "character_id": "character_mage",
+                "options": options,
+            }
+        )
+        self.assertEqual(res["action"], "pick")
+        self.assertIn(res["index"], {o["index"] for o in options})
+        self.assertTrue(math.isfinite(float(res["score"])))
+
+        explorer = PureRLPolicy(
+            self.catalog,
+            _STATE["checkpoint_path"],
+            device="auto",
+            temperature=5.0,
+            epsilon=0.0,
+            wean_alpha=0.0,
+            target_danger=6,
+        )
+        explorer.rng = random.Random(123)
+        picked = set()
+        for _ in range(60):
+            res = explorer.decide_menu(
+                {
+                    "type": "decide_menu",
+                    "kind": "weapon",
+                    "character_id": "character_well_rounded",
+                    "options": options,
+                }
+            )
+            picked.add(res["index"])
+        self.assertGreaterEqual(len(picked), 2)
+
+        diff = self.policy.decide_menu(
+            {
+                "type": "decide_menu",
+                "kind": "difficulty",
+                "options": [
+                    {"index": 0, "id": "difficulty_0", "danger": 0},
+                    {"index": 1, "id": "difficulty_5", "danger": 5},
+                    {"index": 2, "id": "difficulty_6", "danger": 6},
+                ],
+            }
+        )
+        self.assertEqual(diff["index"], 2)
+
+        char_opts = [
+            {"index": 0, "id": "character_well_rounded"},
+            {"index": 1, "id": "character_brawler"},
+            {"index": 2, "id": "character_mage"},
+        ]
+        picks = [
+            self.policy.decide_menu(
+                {"type": "decide_menu", "kind": "character", "options": char_opts}
+            )["index"]
+            for _ in range(3)
+        ]
+        self.assertEqual(sorted(picks), [0, 1, 2])
+
+    def test_2_shop_upgrade_crate_and_hextech_pure_neural_masks(self):
+        state = make_state(self.catalog, "character_well_rounded", wave=4, gold=60)
+        # Shop: legal masks respected across random offers.
+        offers = [
+            {
+                "index": 0,
+                "kind": "item",
+                "id": "item_coffee",
+                "tier": 0,
+                "price": 10,
+                "locked": False,
+                "can_buy": True,
+                "would_combine": False,
+                "advisor_score": -100.0,
+                "effects": [["stat_attack_speed", 5.0]],
+            },
+            {
+                "index": 1,
+                "kind": "weapon",
+                "id": "weapon_fist_1",
+                "weapon_id": "weapon_fist",
+                "tier": 0,
+                "type": "melee",
+                "sets": [],
+                "price": 999,
+                "locked": False,
+                "can_buy": True,
+                "would_combine": False,
+                "advisor_score": 99.0,
+                "effects": [],
+            },
+            {
+                "index": 2,
+                "kind": "weapon",
+                "id": "weapon_taser_1",
+                "weapon_id": "weapon_taser",
+                "tier": 1,
+                "type": "elemental",
+                "sets": ["set_elemental"],
+                "price": 50,
+                "locked": True,
+                "can_buy": False,
+                "would_combine": False,
+                "advisor_score": 50.0,
+                "effects": [],
+            },
+            {
+                "index": 3,
+                "kind": "weapon",
+                "id": "weapon_smg_1",
+                "weapon_id": "weapon_smg",
+                "tier": 0,
+                "type": "ranged",
+                "sets": ["set_gun"],
+                "price": 999,
+                "locked": False,
+                "can_buy": False,
+                "would_combine": False,
+                "advisor_score": 30.0,
+                "effects": [],
+            },
+        ]
+        for _ in range(10):
+            res = self.policy.decide_shop(
+                {
+                    "type": "decide_shop",
+                    "build_state": state,
+                    "reroll_price": 6,
+                    "rerolls_used": 0,
+                    "can_reroll": True,
+                    "offers": offers,
+                }
+            )
+            self.assertIn(res["action"], ("buy", "lock", "reroll", "go"))
+            by_idx = {o["index"]: o for o in offers}
+            if res["action"] == "buy":
+                chosen = by_idx[res["index"]]
+                self.assertTrue(chosen["can_buy"])
+                self.assertLessEqual(chosen["price"], state["gold"])
+            elif res["action"] == "lock":
+                chosen = by_idx[res["index"]]
+                self.assertFalse(chosen["locked"])
+                self.assertFalse(chosen["can_buy"])
+                self.assertNotEqual(res["index"], 1)
+            elif res["action"] == "reroll":
+                self.assertTrue(state["gold"] >= 6)
+            else:
+                self.assertEqual(res["index"], -1)
+
+        # Upgrade legal masks.
+        up_offers = [
+            {"index": 0, "id": "upgrade_a", "tier": 1, "can_pick": True, "advisor_score": -20.0, "effects": [["stat_armor", 2.0]]},
+            {"index": 1, "id": "upgrade_b", "tier": 1, "can_pick": False, "advisor_score": 50.0, "effects": [["stat_damage", 4.0]]},
+            {"index": 2, "id": "upgrade_c", "tier": 1, "can_pick": True, "advisor_score": 0.0, "effects": [["stat_max_hp", 3.0]]},
+        ]
+        for can_reroll, reroll_price in ((True, 3), (False, 3), (True, 500)):
+            res = self.policy.decide_upgrade(
+                {
+                    "type": "decide_upgrade",
+                    "build_state": state,
+                    "can_reroll": can_reroll,
+                    "reroll_price": reroll_price,
+                    "offers": up_offers,
+                }
+            )
+            self.assertIn(res["action"], ("pick", "reroll"))
+            if res["action"] == "reroll":
+                self.assertTrue(can_reroll and state["gold"] >= reroll_price)
+                self.assertEqual(res["index"], -1)
+            else:
+                self.assertIn(res["index"], {0, 2})
+
+        crate = self.policy.decide_crate(
+            {
+                "type": "decide_crate",
+                "build_state": state,
+                "item": {
+                    "kind": "item",
+                    "id": "item_lumberjack_shirt",
+                    "tier": 0,
+                    "recycle_gold": 100,
+                    "advisor_score": 50.0,
+                    "effects": [["stat_max_hp", 2.0]],
+                },
+            }
+        )
+        self.assertIn(crate["action"], ("take", "recycle"))
+        self.assertTrue(math.isfinite(float(crate["score"])))
+
+        # Hextech: never pick AVOID_HEXTECH_IDS, respect pick/reroll masks.
+        avoid = sorted(AVOID_HEXTECH_IDS)
+        offers_hex = [
+            {"index": 0, "id": avoid[0], "tier": "prismatic", "can_pick": True, "can_reroll": True},
+            {"index": 1, "id": avoid[1], "tier": "prismatic", "can_pick": True, "can_reroll": True},
+            {"index": 2, "id": "gold_crystal_heart", "tier": "prismatic", "can_pick": True, "can_reroll": True},
+        ]
+        for rerolls_left in (0, 4):
+            for _ in range(5):
+                res = self.policy.decide_hextech(
+                    {
+                        "type": "decide_hextech",
+                        "build_state": state,
+                        "tier": "prismatic",
+                        "rerolls_left": rerolls_left,
+                        "offers": offers_hex,
+                    }
+                )
+                self.assertIn(res["action"], ("pick", "reroll"))
+                if res["action"] == "pick":
+                    self.assertEqual(res["index"], 2)
+                else:
+                    self.assertGreater(rerolls_left, 0)
+                    self.assertIn(res["index"], (0, 1))
+
+        blocked = [
+            {"index": 0, "id": "gold_crystal_heart", "tier": "gold", "can_pick": True, "can_reroll": True},
+            {"index": 1, "id": "gold_mark_of_the_weak", "tier": "gold", "can_pick": False, "can_reroll": True},
+        ]
+        res = self.policy.decide_hextech(
+            {
+                "type": "decide_hextech",
+                "build_state": state,
+                "tier": "gold",
+                "rerolls_left": 2,
+                "offers": blocked,
+            }
+        )
+        self.assertEqual(res["action"], "reroll")
+        self.assertEqual(res["index"], 1)
+
+        all_avoid = [
+            {"index": 0, "id": avoid[0], "tier": "prismatic", "can_pick": True, "can_reroll": True},
+            {"index": 1, "id": avoid[2], "tier": "prismatic", "can_pick": True, "can_reroll": True},
+        ]
+        res = self.policy.decide_hextech(
+            {
+                "type": "decide_hextech",
+                "build_state": state,
+                "tier": "prismatic",
+                "rerolls_left": 3,
+                "offers": all_avoid,
+            }
+        )
+        self.assertEqual(res["action"], "reroll")
+
+    def test_3_zero_wean_alpha_ignores_pasha_advisor_rules(self):
+        state = make_state(self.catalog, "character_brawler", wave=5, gold=80)
+        # Force neural Q-values so buying the negative-advisor offer has highest Q.
+        fake_outputs = {"state_h": torch.zeros((2, self.policy.model.d_model)), "q_min": torch.tensor([0.9, 0.1])}
+        fake_meta = torch.tensor([[0.0, 0.0, 0.0, 0.0]])
+        offer = {
+            "index": 0,
+            "kind": "weapon",
+            "id": "weapon_smg_1",
+            "weapon_id": "weapon_smg",
+            "tier": 0,
+            "type": "ranged",
+            "sets": [],
+            "price": 10,
+            "locked": False,
+            "can_buy": True,
+            "would_combine": False,
+            "advisor_score": -50.0,
+            "effects": [],
+        }
+        with mock.patch.object(self.policy, "_forward_states", return_value=fake_outputs), mock.patch.object(
+            self.policy.model, "score_meta_action", return_value=fake_meta
+        ):
+            res = self.policy.decide_shop(
+                {
+                    "type": "decide_shop",
+                    "build_state": state,
+                    "can_reroll": False,
+                    "reroll_price": 0,
+                    "offers": [offer],
+                }
+            )
+        self.assertEqual(res["action"], "buy")
+        self.assertEqual(res["index"], 0)
+
+
+class TestCollectorExploreWeapons(unittest.TestCase):
+    def test_1_explore_weapons_samples_multiple_non_trap_weapons(self):
+        catalog = _STATE["catalog"]
+        options = [
+            {"index": 0, "id": "weapon_torch_1", "advisor_score": 1.0},
+            {"index": 1, "id": "weapon_smg_1", "advisor_score": 2.0},
+            {"index": 2, "id": "weapon_fist_1", "advisor_score": 1.5},
+            {"index": 3, "id": "weapon_taser_1", "advisor_score": 0.5},
+            {"index": 4, "id": "weapon_wand_1", "advisor_score": 2.5},
+            {"index": 5, "id": "weapon_trap_1", "advisor_score": -5.0},
+        ]
+        for char_id in ("character_mage", "character_well_rounded"):
+            policy = CollectorPolicy(
+                catalog,
+                epsilon=0.0,
+                temperature=0.0,
+                target_chars=["character_mage", "character_well_rounded"],
+                target_danger=6,
+                rng=random.Random(20261215),
+                explore_weapons=True,
+            )
+            picked = set()
+            for _ in range(80):
+                res = policy.decide_menu(
+                    {
+                        "type": "decide_menu",
+                        "kind": "weapon",
+                        "character_id": char_id,
+                        "options": options,
+                    }
+                )
+                self.assertEqual(res["action"], "pick")
+                self.assertNotEqual(res["index"], 5)
+                picked.add(res["index"])
+            self.assertGreaterEqual(len(picked), 3, char_id)
+
+        # Default explore_weapons=False keeps legacy behavior intact.
+        default_policy = CollectorPolicy(
+            catalog,
+            epsilon=0.0,
+            temperature=0.0,
+            rng=random.Random(0),
+        )
+        self.assertFalse(default_policy.explore_weapons)
+        res = default_policy.decide_menu(
+            {
+                "type": "decide_menu",
+                "kind": "weapon",
+                "character_id": "character_mage",
+                "options": options,
+            }
+        )
+        self.assertIn(res["index"], (2, 3, 4))
+
+
+class TestTrainRLSmoke(unittest.TestCase):
+    def test_1_checkpoint_summary_and_finite_metrics(self):
+        best = _STATE["checkpoint_path"]
+        latest = _STATE["latest_path"]
+        summary_path = _STATE["summary_path"]
+        self.assertTrue(best.exists())
+        self.assertTrue(latest.exists())
+        self.assertTrue(summary_path.exists())
+
+        ckpt = _STATE["checkpoint"]
+        for key in (
+            "model_state_dict",
+            "model_kwargs",
+            "epoch",
+            "val_loss",
+            "val_metrics",
+            "dataset_stats",
+        ):
+            self.assertIn(key, ckpt)
+        summary = json.loads(summary_path.read_text(encoding="utf-8"))
+        self.assertIn(ckpt["epoch"], range(1, 4))
+        self.assertEqual(ckpt["epoch"], summary["best_epoch"])
+        self.assertEqual(summary["epochs"], 3)
+        self.assertTrue(1 <= summary["best_epoch"] <= 3)
+        self.assertEqual(ckpt["model_kwargs"]["d_model"], 64)
+        self.assertEqual(ckpt["model_kwargs"]["n_layers"], 1)
+        self.assertAlmostEqual(float(ckpt["model_kwargs"]["dropout"]), 0.20)
+        self.assertTrue(math.isfinite(float(ckpt["val_loss"])))
+        for value in ckpt["model_state_dict"].values():
+            self.assertTrue(torch.all(torch.isfinite(value)))
+        self.assertEqual(ckpt["dataset_stats"]["runs"], 4)
+
+        self.assertEqual(len(summary["history"]), 3)
+        self.assertTrue(math.isfinite(float(summary["best_val_loss"])))
+        self.assertGreater(summary["num_train_samples"], 0)
+        self.assertGreater(summary["num_val_samples"], 0)
+        for entry in summary["history"]:
+            self.assertTrue(math.isfinite(float(entry["train_loss"])))
+            self.assertTrue(math.isfinite(float(entry["val_loss"])))
+            for metric in entry["val_metrics"].values():
+                self.assertTrue(math.isfinite(float(metric)))
+        if torch.cuda.is_available():
+            self.assertEqual(summary["device"], "cuda")
+
+
+if __name__ == "__main__":
+    unittest.main()

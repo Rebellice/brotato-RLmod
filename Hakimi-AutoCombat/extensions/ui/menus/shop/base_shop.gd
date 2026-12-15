@@ -27,7 +27,7 @@ const DROID_HP_FLOOR_PER_WAVE = 5
 const DROID_HP_KEEP_RATIO = 0.4
 const MAX_DISMANTLES = 2       # mecha weapons scrapped for parts per shop visit
 const MAX_MECA_UPGRADES = 12   # meca-part upgrades per shop visit
-const VOTE_MAX_ROUNDS = 12   # provider-driven shop: buy/reroll rounds before forcing GO
+const VOTE_MAX_ROUNDS = 60   # provider-driven shop: buy/reroll rounds before forcing GO
 const VOTE_EXTRA_REROLLS = 3 # provider may reroll a little past the plan's max_rerolls
 
 var _focus_outline = null

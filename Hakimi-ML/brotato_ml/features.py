@@ -919,6 +919,56 @@ def apply_hypothetical_shop_offer(
     return state
 
 
+def apply_hypothetical_starting_weapon(
+    character_id: str,
+    weapon_offer: Mapping[str, Any],
+    danger: int = 6,
+) -> dict[str, Any]:
+    """Return a canonical Wave-1 BuildState holding one starting weapon.
+
+    Pure helper: the input ``weapon_offer`` is never mutated.
+    """
+    offer = weapon_offer if isinstance(weapon_offer, Mapping) else {}
+    raw_id = str(offer.get("id", "") or "")
+    weapon_id = offer.get("weapon_id")
+    if not weapon_id:
+        parts = raw_id.rsplit("_", 1)
+        weapon_id = parts[0] if len(parts) == 2 and parts[1].isdigit() else raw_id
+    scaling = offer.get("scaling")
+    if not isinstance(scaling, list):
+        scaling = []
+    sets = offer.get("sets")
+    if not isinstance(sets, list):
+        sets = []
+    weapon_entry = {
+        "my_id": raw_id,
+        "weapon_id": str(weapon_id),
+        "tier": max(0, min(3, _as_int(offer.get("tier", 1), 1))),
+        "type": str(offer.get("type", "") or ""),
+        "sets": list(sets),
+        "base_damage": _as_float(offer.get("base_damage", 0.0), 0.0),
+        "cooldown": _as_float(offer.get("cooldown", 1.0), 1.0),
+        "range": _as_float(offer.get("range", 0.0), 0.0),
+        "scaling": [
+            list(pair)
+            for pair in scaling
+            if isinstance(pair, (list, tuple)) and len(pair) >= 2
+        ],
+    }
+    return {
+        "character_id": str(character_id or ""),
+        "wave": 1,
+        "danger": int(danger),
+        "gold": 0,
+        "hp_max": 15,
+        "hp_cur": 15,
+        "weapons": [weapon_entry],
+        "items": [],
+        "hextech": [],
+        "stats": {},
+    }
+
+
 __all__ = [
     "ARMOR_K",
     "CHAR_MECH_DIM",
@@ -944,6 +994,7 @@ __all__ = [
     "WEAPON_FEATURE_NAMES",
     "apply_hypothetical_hextech",
     "apply_hypothetical_shop_offer",
+    "apply_hypothetical_starting_weapon",
     "character_index",
     "character_mechanics",
     "encode_build_state",

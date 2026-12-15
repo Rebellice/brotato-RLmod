@@ -107,6 +107,14 @@ func _autoplay_select() -> void:
 	if not is_inside_tree() or difficulty_selected:
 		return
 	if choice < 0 or choice >= els.size():
+		var bridge = get_node_or_null("/root/HakimiMLBridge")
+		if bridge != null and ("_target_danger" in bridge):
+			var want_d = int(bridge._target_danger)
+			for i in range(els.size()):
+				if int(els[i].item.value) == want_d:
+					choice = i
+					break
+	if choice < 0 or choice >= els.size():
 		choice = opts.best_by_advisor(options)
 	var el = els[choice]
 	if not is_instance_valid(el):

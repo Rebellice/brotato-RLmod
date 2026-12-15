@@ -1,0 +1,390 @@
+"""Compact regularized Twin-Q + Expectile-V + Meta-Action RL network."""
+
+from __future__ import annotations
+
+from typing import Any, Mapping
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+from ..features import (
+    CHAR_MECH_DIM,
+    CONTEXT_DIM,
+    HEXTECH_FEAT_DIM,
+    ITEM_TAG_DIM,
+    NUM_CHAR_BUCKETS,
+    STATS_FEAT_DIM,
+    WEAPON_FEAT_DIM,
+)
+
+
+def _mlp(in_dim: int, hidden_dim: int, out_dim: int, dropout: float = 0.0) -> nn.Sequential:
+    layers: list[nn.Module] = [
+        nn.Linear(in_dim, hidden_dim),
+        nn.GELU(),
+        nn.LayerNorm(hidden_dim),
+    ]
+    if dropout > 0.0:
+        layers.append(nn.Dropout(dropout))
+    layers.append(nn.Linear(hidden_dim, out_dim))
+    return nn.Sequential(*layers)
+
+
+def _masked_pool(tokens: torch.Tensor, mask: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    valid = mask.bool()
+    mask_f = valid.to(dtype=tokens.dtype).unsqueeze(-1)
+    count = mask_f.sum(dim=1, keepdim=True)
+    mean = (tokens * mask_f).sum(dim=1, keepdim=True) / count.clamp_min(1.0)
+    has_any = valid.any(dim=1, keepdim=True)
+    neg_inf = torch.finfo(tokens.dtype).min
+    maxed = tokens.masked_fill(~valid.unsqueeze(-1), neg_inf).max(dim=1, keepdim=True).values
+    maxed = torch.where(has_any.unsqueeze(-1), maxed, torch.zeros_like(maxed))
+    mean = torch.where(has_any.unsqueeze(-1), mean, torch.zeros_like(mean))
+    return mean.squeeze(1), maxed.squeeze(1)
+
+
+class BuildRLNet(nn.Module):
+    """Compact joint BuildState encoder with IQL value/Q/meta-action heads."""
+
+    def __init__(
+        self,
+        num_augments: int,
+        *,
+        feat_dim: int = HEXTECH_FEAT_DIM,
+        d_model: int = 64,
+        char_emb_dim: int = 16,
+        n_heads: int = 4,
+        n_layers: int = 1,
+        dim_feedforward: int | None = None,
+        dropout: float = 0.20,
+    ) -> None:
+        super().__init__()
+        if num_augments < 0:
+            raise ValueError("num_augments must be non-negative")
+        if feat_dim <= 0:
+            raise ValueError("feat_dim must be positive")
+        if d_model % n_heads != 0:
+            raise ValueError("d_model must be divisible by n_heads")
+
+        self.num_augments = int(num_augments)
+        self.feat_dim = int(feat_dim)
+        self.d_model = int(d_model)
+        self.dropout = float(dropout)
+        self.vocab_size = self.num_augments + 2
+        ff_dim = int(dim_feedforward) if dim_feedforward is not None else d_model * 2
+
+        # Joint BuildState encoder (mirrors JointBuildValueNet).
+        self.char_embedding = nn.Embedding(NUM_CHAR_BUCKETS, char_emb_dim)
+        self.char_context_encoder = _mlp(
+            char_emb_dim + CHAR_MECH_DIM + CONTEXT_DIM, d_model, d_model, dropout
+        )
+        self.stats_encoder = _mlp(STATS_FEAT_DIM, d_model, d_model, dropout)
+        self.item_encoder = _mlp(ITEM_TAG_DIM, d_model, d_model, dropout)
+
+        self.weapon_encoder = _mlp(WEAPON_FEAT_DIM, d_model, d_model, dropout)
+        self.weapon_pool_proj = _mlp(d_model * 2, d_model, d_model, dropout)
+
+        self.hextech_id_embedding = nn.Embedding(self.vocab_size, d_model)
+        self.hextech_feat_proj = nn.Linear(self.feat_dim, d_model)
+        encoder_layer = nn.TransformerEncoderLayer(
+            d_model=d_model,
+            nhead=n_heads,
+            dim_feedforward=ff_dim,
+            dropout=dropout,
+            activation="gelu",
+            batch_first=True,
+            norm_first=True,
+        )
+        self.hextech_transformer = nn.TransformerEncoder(
+            encoder_layer,
+            num_layers=n_layers,
+            enable_nested_tensor=False,
+        )
+
+        self.fusion_query_encoder = _mlp(d_model * 3, d_model, d_model, dropout)
+        self.cross_attn = nn.MultiheadAttention(
+            embed_dim=d_model,
+            num_heads=n_heads,
+            dropout=dropout,
+            batch_first=True,
+        )
+        self.cross_norm = nn.LayerNorm(d_model)
+        self.fusion_mlp = _mlp(d_model * 4, d_model, d_model, dropout)
+
+        # Residual shared trunk.
+        self.trunk = _mlp(d_model, d_model, d_model, dropout)
+        self.trunk_norm = nn.LayerNorm(d_model)
+
+        # Value / Twin-Q / auxiliary heads.
+        self.v_head = nn.Linear(d_model, 1)
+        self.q1_head = _mlp(d_model, d_model, 1, dropout)
+        self.q2_head = _mlp(d_model, d_model, 1, dropout)
+        self.survive_head = nn.Linear(d_model, 1)
+        self.rem_waves_head = nn.Linear(d_model, 1)
+
+        # Learned meta-action network: [state_h, meta_feats(8)] -> 4 Q-values.
+        self.meta_mlp = nn.Sequential(
+            nn.Linear(d_model + 8, d_model),
+            nn.GELU(),
+            nn.LayerNorm(d_model),
+        )
+        if dropout > 0.0:
+            self.meta_mlp.append(nn.Dropout(dropout))
+        self.meta_mlp.append(nn.Linear(d_model, 4))
+
+        self._init_weights()
+
+    def _init_weights(self) -> None:
+        for module in self.modules():
+            if isinstance(module, nn.Linear):
+                nn.init.xavier_uniform_(module.weight)
+                if module.bias is not None:
+                    nn.init.zeros_(module.bias)
+            elif isinstance(module, nn.Embedding):
+                nn.init.normal_(module.weight, mean=0.0, std=0.02)
+
+    def _encode_hextech(
+        self,
+        hextech_ids: torch.Tensor,
+        hextech_feats: torch.Tensor,
+        hextech_mask: torch.Tensor,
+    ) -> torch.Tensor:
+        ids = hextech_ids.long().clamp(0, self.vocab_size - 1)
+        tokens = self.hextech_id_embedding(ids) + self.hextech_feat_proj(hextech_feats)
+        valid = hextech_mask.bool()
+        mask_f = valid.to(dtype=tokens.dtype).unsqueeze(-1)
+        tokens = tokens * mask_f
+        empty_rows = ~valid.any(dim=1)
+        key_padding_mask = (~valid) & (~empty_rows).unsqueeze(1)
+        tokens = self.hextech_transformer(tokens, src_key_padding_mask=key_padding_mask)
+        return tokens * mask_f
+
+    def encode_state(self, batch: Mapping[str, torch.Tensor]) -> torch.Tensor:
+        char_idx = batch["char_idx"]
+        char_mech = batch["char_mech"]
+        context_vec = batch["context_vec"]
+        stats_vec = batch["stats_vec"]
+        weapon_feats = batch["weapon_feats"]
+        weapon_mask = batch["weapon_mask"]
+        hextech_ids = batch["hextech_ids"]
+        hextech_feats = batch["hextech_feats"]
+        hextech_mask = batch["hextech_mask"]
+        item_tags = batch["item_tags"]
+
+        char_h = self.char_embedding(char_idx.long().clamp(0, NUM_CHAR_BUCKETS - 1))
+        char_context = self.char_context_encoder(
+            torch.cat([char_h, char_mech, context_vec], dim=-1)
+        )
+        stats_h = self.stats_encoder(stats_vec)
+        item_h = self.item_encoder(item_tags)
+
+        w_mask_f = weapon_mask.to(dtype=weapon_feats.dtype)
+        w_tokens = self.weapon_encoder(weapon_feats) * w_mask_f.unsqueeze(-1)
+        w_mean, w_max = _masked_pool(w_tokens, weapon_mask)
+        weapon_summary = self.weapon_pool_proj(torch.cat([w_mean, w_max], dim=-1))
+
+        h_tokens = self._encode_hextech(hextech_ids, hextech_feats, hextech_mask)
+        h_mean, _ = _masked_pool(h_tokens, hextech_mask)
+
+        query = self.fusion_query_encoder(
+            torch.cat([char_context, stats_h, weapon_summary], dim=-1)
+        )
+        query = query + item_h
+        kv_tokens = torch.cat([w_tokens, h_tokens], dim=1)
+        kv_mask = torch.cat([weapon_mask.bool(), hextech_mask.bool()], dim=1)
+        kv_empty = ~kv_mask.any(dim=1)
+        kv_key_padding_mask = (~kv_mask) & (~kv_empty).unsqueeze(1)
+        attn_out, _ = self.cross_attn(
+            query.unsqueeze(1),
+            kv_tokens,
+            kv_tokens,
+            key_padding_mask=kv_key_padding_mask,
+            need_weights=False,
+        )
+        attn_out = attn_out.squeeze(1)
+        has_kv = kv_mask.any(dim=1, keepdim=True).to(dtype=attn_out.dtype)
+        attn_out = attn_out * has_kv
+        attn_out = self.cross_norm(attn_out + query)
+
+        fused = self.fusion_mlp(
+            torch.cat([query, attn_out, weapon_summary, h_mean], dim=-1)
+        )
+        trunk_h = self.trunk(fused)
+        return self.trunk_norm(trunk_h + fused)
+
+    def forward(self, batch: Mapping[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+        if not isinstance(batch, Mapping):
+            raise TypeError("BuildRLNet.forward expects a feature mapping")
+        state_h = self.encode_state(batch)
+        v = self.v_head(state_h).squeeze(-1)
+        q1 = self.q1_head(state_h).squeeze(-1)
+        q2 = self.q2_head(state_h).squeeze(-1)
+        q_min = torch.minimum(q1, q2)
+        next_survive_logit = self.survive_head(state_h).squeeze(-1)
+        rem_waves = 20.0 * torch.sigmoid(self.rem_waves_head(state_h).squeeze(-1))
+        return {
+            "state_h": state_h,
+            "v": v,
+            "q1": q1,
+            "q2": q2,
+            "q_min": q_min,
+            "next_survive_logit": next_survive_logit,
+            "rem_waves": rem_waves,
+        }
+
+    def score_meta_action(
+        self, state_h: torch.Tensor, meta_feats: torch.Tensor
+    ) -> torch.Tensor:
+        if state_h.ndim == 1:
+            state_h = state_h.unsqueeze(0)
+        if meta_feats.ndim == 1:
+            meta_feats = meta_feats.unsqueeze(0)
+        return self.meta_mlp(torch.cat([state_h, meta_feats], dim=-1))
+
+
+def expectile_loss(diff: torch.Tensor, tau: float = 0.70) -> torch.Tensor:
+    """Asymmetric squared loss used for IQL value expectile regression."""
+    tau = float(tau)
+    weight = torch.where(
+        diff > 0,
+        torch.full_like(diff, tau),
+        torch.full_like(diff, 1.0 - tau),
+    )
+    return weight * diff.pow(2)
+
+
+def _meta_index(action_type: torch.Tensor) -> torch.Tensor:
+    # 1 shop_reroll -> 0, 2 shop_go -> 1, 3 upgrade_reroll -> 2, 4 hextech_reroll -> 3
+    return (action_type - 1).clamp(0, 3)
+
+
+def compute_iql_loss(
+    model: BuildRLNet,
+    target_model: BuildRLNet,
+    batch: Mapping[str, Any],
+    *,
+    tau: float = 0.70,
+    gamma: float = 0.96,
+    return_scale: float = 10.0,
+) -> tuple[torch.Tensor, dict[str, float]]:
+    """Compute IQL + AWAC-weighted ranking loss for one RL batch."""
+    zero = model.v_head.weight.sum() * 0.0
+    out_s = model(batch["state_before"])
+    out_a = model(batch["afterstate"])
+
+    r_scaled = batch["wave_reward"].to(dtype=out_s["v"].dtype) / float(return_scale)
+    mc_scaled = batch["mc_return"].to(dtype=out_s["v"].dtype) / float(return_scale)
+    done = batch["done"].bool()
+    action_type = batch["action_type"].long()
+    meta_feats = batch["meta_feats"].to(dtype=out_s["v"].dtype)
+
+    with torch.no_grad():
+        target_model.eval()
+        t_s = target_model(batch["state_before"])
+        t_a = target_model(batch["afterstate"])
+        t_next = target_model(batch["next_state"])
+        v_next = torch.where(done, torch.zeros_like(mc_scaled), t_next["v"])
+        td_target = r_scaled + float(gamma) * v_next
+        q_target = 0.5 * td_target + 0.5 * mc_scaled
+
+        q_det = torch.minimum(t_a["q1"], t_a["q2"])
+        target_meta = target_model.score_meta_action(t_s["state_h"], meta_feats)
+        meta_idx = _meta_index(action_type)
+        target_meta_selected = target_meta.gather(1, meta_idx.unsqueeze(1)).squeeze(1)
+        q_pred_target = torch.where(action_type == 0, q_det, target_meta_selected)
+        q_pred_target = torch.nan_to_num(q_pred_target, nan=0.0, posinf=0.0, neginf=0.0)
+
+    # Value expectile loss.
+    v_loss = expectile_loss(q_pred_target.detach() - out_s["v"], tau=tau).mean()
+
+    # Twin Q loss.
+    q1_loss = F.smooth_l1_loss(out_a["q1"], q_target)
+    q2_loss = F.smooth_l1_loss(out_a["q2"], q_target)
+    q_loss = q1_loss + q2_loss
+
+    # Meta-action Q losses.
+    meta_q = model.score_meta_action(out_s["state_h"], meta_feats)
+    meta_loss = zero
+    meta_mask = (action_type >= 1) & (action_type <= 3)
+    if bool(meta_mask.any().item()):
+        selected = meta_q.gather(1, meta_idx.unsqueeze(1)).squeeze(1)
+        meta_loss = meta_loss + F.smooth_l1_loss(
+            selected[meta_mask], q_pred_target.detach()[meta_mask]
+        )
+    hex_mask = action_type == 4
+    if bool(hex_mask.any().item()):
+        adv_target = (q_target - out_s["v"].detach())[hex_mask]
+        meta_loss = meta_loss + F.smooth_l1_loss(meta_q[:, 3][hex_mask], adv_target)
+
+    # Advantage-weighted candidate ranking loss (AWAC-style).
+    rank_loss = zero
+    cand_states = batch.get("cand_states")
+    cand_mask = batch.get("cand_mask")
+    if isinstance(cand_states, Mapping) and cand_mask is not None:
+        bsz, k = cand_mask.shape
+        if k > 0:
+            flat = {
+                name: tensor.reshape(bsz * k, *tensor.shape[2:])
+                for name, tensor in cand_states.items()
+            }
+            cand_out = model(flat)["q_min"].reshape(bsz, k)
+            valid_rows = (cand_mask.sum(dim=1) >= 2.0) & (batch["cand_pos"] >= 0)
+            if bool(valid_rows.any().item()):
+                mask_bool = cand_mask > 0.5
+                logits = cand_out.masked_fill(~mask_bool, -1e9)
+                log_probs = F.log_softmax(logits, dim=1)
+                pos = batch["cand_pos"].clamp(0, max(0, k - 1)).long()
+                chosen_logp = log_probs.gather(1, pos.unsqueeze(1)).squeeze(1)
+                adv_weight = torch.exp(
+                    torch.clamp((q_target - out_s["v"].detach()) * 2.0, -3.0, 3.0)
+                )
+                weights = torch.where(
+                    valid_rows, adv_weight, torch.zeros_like(adv_weight)
+                )
+                denom = weights.sum().clamp_min(1e-6)
+                rank_loss = -(weights * chosen_logp).sum() / denom
+
+    # Auxiliary survival / remaining-waves losses.
+    aux_loss = zero
+    next_survive = batch.get("next_survive")
+    if next_survive is not None:
+        aux_loss = aux_loss + 0.2 * F.binary_cross_entropy_with_logits(
+            out_s["next_survive_logit"],
+            next_survive.to(dtype=out_s["next_survive_logit"].dtype).clamp(0.0, 1.0),
+        )
+    rem_target = batch.get("rem_waves")
+    if rem_target is not None:
+        aux_loss = aux_loss + 0.05 * F.smooth_l1_loss(
+            out_s["rem_waves"],
+            rem_target.to(dtype=out_s["rem_waves"].dtype).clamp_min(0.0),
+        )
+
+    total = v_loss + q_loss + meta_loss + 0.5 * rank_loss + aux_loss
+    total = torch.nan_to_num(total, nan=0.0, posinf=0.0, neginf=0.0)
+
+    def _f(value: Any) -> float:
+        try:
+            val = float(value.detach().cpu().item())
+        except Exception:
+            return 0.0
+        if val != val or val in (float("inf"), float("-inf")):
+            return 0.0
+        return val
+
+    metrics = {
+        "loss": _f(total),
+        "v_loss": _f(v_loss),
+        "q_loss": _f(q_loss),
+        "meta_loss": _f(meta_loss),
+        "rank_loss": _f(rank_loss),
+        "aux_loss": _f(aux_loss),
+    }
+    return total, metrics
+
+
+__all__ = [
+    "BuildRLNet",
+    "compute_iql_loss",
+    "expectile_loss",
+]

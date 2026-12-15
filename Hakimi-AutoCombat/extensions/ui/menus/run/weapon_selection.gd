@@ -131,9 +131,18 @@ func _autoplay_select() -> void:
 	var options = []
 	for el in els:
 		var wsc = float(ShopAdvisor.score_weapon(el.item, plan, pi)) if (el.item is WeaponData) else 0.0
+		var wid = str(el.item.weapon_id) if (el.item is WeaponData and ("weapon_id" in el.item)) else str(el.item.my_id)
+		var wtype = ShopAdvisor.weapon_type_str(el.item) if (el.item is WeaponData) else ""
+		var wsets: Array = []
+		if (el.item is WeaponData) and ("sets" in el.item) and el.item.sets != null:
+			for s in el.item.sets:
+				if s != null and ("my_id" in s):
+					wsets.push_back(str(s.my_id))
+				elif s != null:
+					wsets.push_back(str(s))
 		options.push_back({"id": str(el.item.my_id), "label": tr(el.item.name),
 			"icon": {"game": "brotato", "kind": "weapon", "id": str(el.item.my_id)},
-			"meta": {"advisor_score": wsc}})
+			"meta": {"advisor_score": wsc, "weapon_id": wid, "type": wtype, "sets": wsets}})
 	var opts = get_node_or_null("/root/HakimiAutobattlerOptions")
 	var choice = opts.ask_provider("weapon", options, {"player": pi, "character_id": char_id, "title": "Pick a starting weapon"})
 	if choice is GDScriptFunctionState:

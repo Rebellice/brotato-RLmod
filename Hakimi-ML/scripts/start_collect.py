@@ -201,11 +201,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--mode",
         default="collect",
-        choices=["collect", "eval", "neural_collect"],
-        help="Server mode: collect (Phase 0 prior) or neural_collect/eval (Phase 1 net)",
+        choices=["collect", "eval", "neural_collect", "rl_collect", "rl_eval"],
+        help="Server mode: collect (Phase 0 prior), neural_collect/eval (Phase 1), or rl_collect/rl_eval (PureRL)",
     )
-    parser.add_argument("--checkpoint", default=None, help="Path to joint_value_best.pt")
+    parser.add_argument("--checkpoint", default=None, help="Path to joint_value_best.pt or rl_agent_best.pt")
     parser.add_argument("--prior-blend", dest="prior_blend", type=float, default=0.20)
+    parser.add_argument("--wean-alpha", dest="wean_alpha", type=float, default=0.0)
+    parser.add_argument("--explore-weapons", dest="explore_weapons", action="store_true")
     parser.add_argument("--data-dir", dest="data_dir", default="data")
     parser.add_argument("--max-runs", dest="max_runs", type=int, default=0, help="Stop after N runs (0=unlimited)")
     parser.add_argument("--max-waves", type=int, default=0, help="Stop after N completed waves (0=unlimited)")
@@ -275,6 +277,7 @@ def main(argv: list[str] | None = None) -> None:
             "collect_combat": bool(args.collect_combat),
             "mode": args.mode,
             "prior_blend": args.prior_blend,
+            "wean_alpha": float(args.wean_alpha),
             "target_danger": args.danger,
         }
     )
@@ -310,6 +313,8 @@ def main(argv: list[str] | None = None) -> None:
         max_runs=args.max_runs,
         checkpoint=args.checkpoint,
         prior_blend=args.prior_blend,
+        wean_alpha=float(args.wean_alpha),
+        explore_weapons=bool(args.explore_weapons),
         data_dir=data_dir,
     )
 
