@@ -108,17 +108,25 @@ def _terminate_workers(workers_procs: list) -> None:
                     pass
 
 
-def _kill_brotato() -> None:
+def _kill_brotato(exe_prefix: str = r"C:\XboxGames\Brotato") -> None:
+    """Terminate only XboxGames Brotato workers matching ``exe_prefix``, never Steam."""
+    prefix = os.path.normpath(exe_prefix).rstrip("\\/") + "\\"
     if sys.platform == "win32":
+        escaped = prefix.replace("'", "''")
+        ps_cmd = (
+            "Get-CimInstance Win32_Process -Filter \"Name='Brotato.exe'\" | "
+            f"Where-Object {{ $_.ExecutablePath -and $_.ExecutablePath.StartsWith('{escaped}', [System.StringComparison]::OrdinalIgnoreCase) }} | "
+            "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+        )
         subprocess.run(
-            ["taskkill", "/F", "/IM", "Brotato.exe"],
+            ["powershell", "-NoProfile", "-Command", ps_cmd],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             check=False,
         )
     else:  # pragma: no cover - non-Windows dev environment
         subprocess.run(
-            ["pkill", "-f", "Brotato.exe"],
+            ["pkill", "-f", f"{exe_prefix}.*Brotato"],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             check=False,

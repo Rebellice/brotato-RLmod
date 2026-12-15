@@ -4,70 +4,16 @@
     "mode": "warmstart",
     "temperature": 0.0,
     "epsilon": 0.0,
-    "runs": 48,
+    "runs": 65,
     "wins": 0,
-    "avg_wave": 7.3125,
+    "avg_wave": 7.107692307692307,
     "median_wave": 7.0,
     "max_wave": 20,
-    "avg_return": 17.362358005126463,
-    "unique_weapons": 11,
+    "avg_return": 15.624987193655771,
+    "unique_weapons": 17,
     "starting_weapons": [
       "weapon_blowgun_1",
-      "weapon_claw_1",
-      "weapon_double_barrel_shotgun_1",
-      "weapon_fist_1",
-      "weapon_hand_1",
-      "weapon_icicle_1",
-      "weapon_molotov_1",
-      "weapon_rail_gun_1",
-      "weapon_smg_1",
-      "weapon_taser_1",
-      "weapon_torch_1"
-    ],
-    "per_char": {
-      "character_well_rounded": {
-        "runs": 19,
-        "wins": 0,
-        "avg_wave": 6.2105263157894735,
-        "max_wave": 11,
-        "avg_return": 10.43791609558756
-      },
-      "character_brawler": {
-        "runs": 15,
-        "wins": 0,
-        "avg_wave": 7.933333333333334,
-        "max_wave": 18,
-        "avg_return": 18.240524574947067
-      },
-      "character_mage": {
-        "runs": 14,
-        "wins": 0,
-        "avg_wave": 8.142857142857142,
-        "max_wave": 20,
-        "avg_return": 25.818922128978617
-      }
-    },
-    "transitions": 2559,
-    "val_loss": 1.330423955224518,
-    "val_v_loss": 0.20512243799674204,
-    "val_q_loss": 0.39428753934354865,
-    "best_epoch": 38,
-    "epochs": 50
-  },
-  {
-    "round": 1,
-    "mode": "pure_rl",
-    "temperature": 0.35,
-    "epsilon": 0.12,
-    "runs": 60,
-    "wins": 0,
-    "avg_wave": 7.2,
-    "median_wave": 7.0,
-    "max_wave": 20,
-    "avg_return": 16.277218380023566,
-    "unique_weapons": 15,
-    "starting_weapons": [
-      "weapon_blowgun_1",
+      "weapon_cacti_club_1",
       "weapon_claw_1",
       "weapon_double_barrel_shotgun_1",
       "weapon_fist_1",
@@ -78,6 +24,7 @@
       "weapon_molotov_1",
       "weapon_pistol_1",
       "weapon_rail_gun_1",
+      "weapon_slingshot_1",
       "weapon_smg_1",
       "weapon_taser_1",
       "weapon_torch_1",
@@ -85,32 +32,161 @@
     ],
     "per_char": {
       "character_well_rounded": {
-        "runs": 23,
+        "runs": 25,
         "wins": 0,
-        "avg_wave": 6.391304347826087,
+        "avg_wave": 6.4,
         "max_wave": 11,
-        "avg_return": 11.116009259153103
+        "avg_return": 11.033737114054956
       },
       "character_brawler": {
-        "runs": 19,
+        "runs": 21,
         "wins": 0,
-        "avg_wave": 7.526315789473684,
+        "avg_wave": 7.285714285714286,
         "max_wave": 18,
-        "avg_return": 15.94398467189685
+        "avg_return": 14.770943245536262
       },
       "character_mage": {
-        "runs": 18,
+        "runs": 19,
         "wins": 0,
-        "avg_wave": 7.888888888888889,
+        "avg_wave": 7.842105263157895,
         "max_wave": 20,
-        "avg_return": 23.223843393047368
+        "avg_return": 22.610049030525783
       }
     },
-    "transitions": 3602,
-    "val_loss": 2.4063228558019265,
-    "val_v_loss": 0.47418323706105814,
-    "val_q_loss": 0.8115420125194431,
-    "best_epoch": 2,
+    "transitions": 4104,
+    "val_loss": 3.714063544139684,
+    "val_v_loss": 0.05660230755925338,
+    "val_q_loss": 1.2095820635199068,
+    "best_epoch": 5,
+    "epochs": 50
+  },
+  {
+    "round": 1,
+    "mode": "pure_rl",
+    "temperature": 0.3,
+    "epsilon": 0.1,
+    "runs": 77,
+    "wins": 0,
+    "avg_wave": 6.896103896103896,
+    "median_wave": 7.0,
+    "max_wave": 20,
+    "avg_return": 14.53344557428098,
+    "unique_weapons": 20,
+    "starting_weapons": [
+      "weapon_blowgun_1",
+      "weapon_cacti_club_1",
+      "weapon_claw_1",
+      "weapon_double_barrel_shotgun_1",
+      "weapon_fist_1",
+      "weapon_hand_1",
+      "weapon_hatchet_1",
+      "weapon_icicle_1",
+      "weapon_lightning_shiv_1",
+      "weapon_molotov_1",
+      "weapon_pan_flute_1",
+      "weapon_pistol_1",
+      "weapon_plank_1",
+      "weapon_rail_gun_1",
+      "weapon_slingshot_1",
+      "weapon_smg_1",
+      "weapon_taser_1",
+      "weapon_torch_1",
+      "weapon_wand_1",
+      "weapon_wrench_1"
+    ],
+    "per_char": {
+      "character_well_rounded": {
+        "runs": 29,
+        "wins": 0,
+        "avg_wave": 6.482758620689655,
+        "max_wave": 11,
+        "avg_return": 11.419579778987828
+      },
+      "character_brawler": {
+        "runs": 25,
+        "wins": 0,
+        "avg_wave": 7.12,
+        "max_wave": 18,
+        "avg_return": 13.961157662495786
+      },
+      "character_mage": {
+        "runs": 23,
+        "wins": 0,
+        "avg_wave": 7.173913043478261,
+        "max_wave": 20,
+        "avg_return": 19.08167626376495
+      }
+    },
+    "transitions": 4594,
+    "val_loss": 3.4346100351675934,
+    "val_v_loss": 0.025407126957119084,
+    "val_q_loss": 1.0717475123050548,
+    "best_epoch": 4,
+    "epochs": 40
+  },
+  {
+    "round": 2,
+    "mode": "pure_rl",
+    "temperature": 0.12,
+    "epsilon": 0.03,
+    "runs": 89,
+    "wins": 0,
+    "avg_wave": 6.853932584269663,
+    "median_wave": 7.0,
+    "max_wave": 20,
+    "avg_return": 14.07005102343451,
+    "unique_weapons": 21,
+    "starting_weapons": [
+      "weapon_blowgun_1",
+      "weapon_cacti_club_1",
+      "weapon_claw_1",
+      "weapon_double_barrel_shotgun_1",
+      "weapon_fist_1",
+      "weapon_hand_1",
+      "weapon_hatchet_1",
+      "weapon_icicle_1",
+      "weapon_lightning_shiv_1",
+      "weapon_molotov_1",
+      "weapon_pan_flute_1",
+      "weapon_pistol_1",
+      "weapon_plank_1",
+      "weapon_rail_gun_1",
+      "weapon_slingshot_1",
+      "weapon_smg_1",
+      "weapon_sticky_grenade_1",
+      "weapon_taser_1",
+      "weapon_torch_1",
+      "weapon_wand_1",
+      "weapon_wrench_1"
+    ],
+    "per_char": {
+      "character_well_rounded": {
+        "runs": 33,
+        "wins": 0,
+        "avg_wave": 6.575757575757576,
+        "max_wave": 11,
+        "avg_return": 11.844812606945668
+      },
+      "character_brawler": {
+        "runs": 29,
+        "wins": 0,
+        "avg_wave": 7.0,
+        "max_wave": 18,
+        "avg_return": 13.289426529133268
+      },
+      "character_mage": {
+        "runs": 27,
+        "wins": 0,
+        "avg_wave": 7.037037037037037,
+        "max_wave": 20,
+        "avg_return": 17.628235396725923
+      }
+    },
+    "transitions": 5161,
+    "val_loss": 1.0382367458733373,
+    "val_v_loss": 0.04531425275142838,
+    "val_q_loss": 0.1452228181392142,
+    "best_epoch": 1,
     "epochs": 40
   }
 ]
