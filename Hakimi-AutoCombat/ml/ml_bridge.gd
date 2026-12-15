@@ -100,6 +100,7 @@ func _exit_tree() -> void:
 		_render_loop_off = false
 	Engine.time_scale = 1.0
 	Engine.iterations_per_second = 60
+	Engine.target_fps = 0
 	if _jitter_saved:
 		Engine.physics_jitter_fix = _saved_jitter_fix
 		_jitter_saved = false
@@ -333,7 +334,7 @@ func _apply_render_state() -> void:
 	if not _window_shrunk:
 		OS.window_size = Vector2(320, 180)
 		OS.vsync_enabled = false
-		Engine.target_fps = 0
+		Engine.target_fps = 60
 		OS.low_processor_usage_mode = false
 		_window_shrunk = true
 	if _vs_render_loop_api == -1:
@@ -359,7 +360,7 @@ func _apply_speed() -> void:
 			_jitter_saved = true
 		if Engine.physics_jitter_fix != 0.0:
 			Engine.physics_jitter_fix = 0.0
-		Engine.target_fps = 0
+		Engine.target_fps = 120
 		OS.low_processor_usage_mode = false
 		if not _vsync_saved:
 			_saved_vsync_enabled = OS.vsync_enabled
@@ -375,7 +376,7 @@ func _apply_speed() -> void:
 			Engine.physics_jitter_fix = _saved_jitter_fix
 			_jitter_saved = false
 		if _headless_render:
-			Engine.target_fps = 0
+			Engine.target_fps = 60
 			if OS.vsync_enabled:
 				OS.vsync_enabled = false
 		elif _vsync_saved:

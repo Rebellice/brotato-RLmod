@@ -134,7 +134,14 @@ def _launch_brotato_exe(
         if sys.platform == "win32"
         else 0
     )
-    return subprocess.Popen(cmd, cwd=str(exe_path.parent), env=env, creationflags=creationflags)
+    return subprocess.Popen(
+        cmd,
+        cwd=str(exe_path.parent),
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=creationflags,
+    )
 
 
 def _terminate_workers(workers_procs: list) -> None:

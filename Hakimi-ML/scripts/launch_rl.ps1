@@ -198,11 +198,24 @@ if ($DryRun) {
 }
 
 New-Item -ItemType Directory -Path $logDir -Force | Out-Null
+Stop-XboxBrotatoOnly
+Write-Host '[准备] 正在打包最新工程版 Mod...' -ForegroundColor DarkCyan
+& python 'C:\XboxGames\Brotato\mods-src\build_mod.py'
+if ($LASTEXITCODE -ne 0) {
+    throw "build_mod.py 打包失败 (exit=$LASTEXITCODE)"
+}
+
 Push-Location $MLRoot
 $prevEap = $ErrorActionPreference
+$logWriter = [System.IO.StreamWriter]::new($logFile, $false, [System.Text.UTF8Encoding]::new($false))
+$logWriter.AutoFlush = $true
 try {
     $ErrorActionPreference = 'Continue'
-    & python @pyArgs 2>&1 | Tee-Object -FilePath $logFile -Encoding utf8
+    & python @pyArgs 2>&1 | ForEach-Object {
+        $line = "$_"
+        Write-Host $line
+        $logWriter.WriteLine($line)
+    }
     $exitCode = $LASTEXITCODE
     Write-Host ''
     if ($exitCode -eq 0) {
@@ -212,6 +225,7 @@ try {
     }
 } finally {
     $ErrorActionPreference = $prevEap
+    if ($null -ne $logWriter) { $logWriter.Dispose() }
     Pop-Location
     Stop-XboxBrotatoOnly
     Restore-MLRuntimeState
