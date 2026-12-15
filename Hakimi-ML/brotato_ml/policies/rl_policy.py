@@ -23,7 +23,7 @@ from ..features import (
     stack_encoded,
 )
 from ..models.rl_agent_net import BuildRLNet
-from ..rl_dataset import extract_meta_feats
+from ..rl_dataset import extract_lock_feats, extract_meta_feats
 from .collector_policy import AVOID_HEXTECH_IDS, DEFAULT_TARGET_CHARS
 
 INT_FEATURE_KEYS = {"char_idx", "hextech_ids"}
@@ -481,12 +481,39 @@ class PureRLPolicy:
             candidates.append(
                 {"action": "buy", "index": int(item["index"]), "score": score}
             )
-        for item in lockables:
-            score = float(q_all[cursor])
-            cursor += 1
-            candidates.append(
-                {"action": "lock", "index": int(item["index"]), "score": score}
-            )
+        if lockables:
+            h_base = outputs["state_h"][0:1]
+            h_lock_items = outputs["state_h"][1 + len(buyables) :]
+            lock_feats_batch = torch.from_numpy(
+                np.stack(
+                    [
+                        extract_lock_feats(it["offer"], req, build_state)
+                        for it in lockables
+                    ],
+                    axis=0,
+                )
+            ).to(device=self.device, dtype=torch.float32)
+            with torch.no_grad():
+                lock_q = (
+                    self.model.score_lock_action(
+                        h_base.expand(len(lockables), -1),
+                        h_lock_items,
+                        lock_feats_batch,
+                    )
+                    .detach()
+                    .cpu()
+                    .numpy()
+                    .reshape(-1)
+                    .tolist()
+                )
+            for j, item in enumerate(lockables):
+                candidates.append(
+                    {
+                        "action": "lock",
+                        "index": int(item["index"]),
+                        "score": float(lock_q[j]),
+                    }
+                )
 
         can_reroll = _as_bool(req.get("can_reroll", False))
         reroll_price = max(0.0, _finite(req.get("reroll_price", 0.0), 0.0))

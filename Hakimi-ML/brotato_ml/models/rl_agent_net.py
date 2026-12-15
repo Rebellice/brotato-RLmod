@@ -19,6 +19,9 @@ from ..features import (
 )
 
 
+LOCK_FEAT_DIM = 6
+
+
 def _mlp(in_dim: int, hidden_dim: int, out_dim: int, dropout: float = 0.0) -> nn.Sequential:
     layers: list[nn.Module] = [
         nn.Linear(in_dim, hidden_dim),
@@ -133,7 +136,12 @@ class BuildRLNet(nn.Module):
             self.meta_mlp.append(nn.Dropout(dropout))
         self.meta_mlp.append(nn.Linear(d_model, 4))
 
+        # Dedicated learned shop-lock head: [state_h, item_after_h - state_h, lock_feats(6)] -> 1 Q.
+        self.lock_mlp = _mlp(d_model * 2 + LOCK_FEAT_DIM, d_model, 1, dropout)
+
         self._init_weights()
+        # Bias toward not locking (1-slot freeze opportunity cost) before positive lock returns are learned.
+        nn.init.constant_(self.lock_mlp[-1].bias, -0.20)
 
     def _init_weights(self) -> None:
         for module in self.modules():
@@ -242,6 +250,22 @@ class BuildRLNet(nn.Module):
             meta_feats = meta_feats.unsqueeze(0)
         return self.meta_mlp(torch.cat([state_h, meta_feats], dim=-1))
 
+    def score_lock_action(
+        self,
+        state_h: torch.Tensor,
+        item_after_h: torch.Tensor,
+        lock_feats: torch.Tensor,
+    ) -> torch.Tensor:
+        if state_h.ndim == 1:
+            state_h = state_h.unsqueeze(0)
+        if item_after_h.ndim == 1:
+            item_after_h = item_after_h.unsqueeze(0)
+        if lock_feats.ndim == 1:
+            lock_feats = lock_feats.unsqueeze(0)
+        return self.lock_mlp(
+            torch.cat([state_h, item_after_h - state_h, lock_feats], dim=-1)
+        ).squeeze(-1)
+
 
 def expectile_loss(diff: torch.Tensor, tau: float = 0.70) -> torch.Tensor:
     """Asymmetric squared loss used for IQL value expectile regression."""
@@ -278,6 +302,17 @@ def compute_iql_loss(
     done = batch["done"].bool()
     action_type = batch["action_type"].long()
     meta_feats = batch["meta_feats"].to(dtype=out_s["v"].dtype)
+    lock_feats = batch.get("lock_feats")
+    if lock_feats is None:
+        lock_feats = torch.zeros(
+            (out_s["state_h"].shape[0], LOCK_FEAT_DIM),
+            dtype=out_s["state_h"].dtype,
+            device=out_s["state_h"].device,
+        )
+    else:
+        lock_feats = lock_feats.to(
+            dtype=out_s["state_h"].dtype, device=out_s["state_h"].device
+        )
 
     with torch.no_grad():
         target_model.eval()
@@ -292,16 +327,27 @@ def compute_iql_loss(
         target_meta = target_model.score_meta_action(t_s["state_h"], meta_feats)
         meta_idx = _meta_index(action_type)
         target_meta_selected = target_meta.gather(1, meta_idx.unsqueeze(1)).squeeze(1)
-        q_pred_target = torch.where(action_type == 0, q_det, target_meta_selected)
+        target_lock = target_model.score_lock_action(
+            t_s["state_h"], t_a["state_h"], lock_feats
+        )
+        q_pred_target = torch.where(
+            action_type == 0,
+            q_det,
+            torch.where(action_type == 5, target_lock, target_meta_selected),
+        )
         q_pred_target = torch.nan_to_num(q_pred_target, nan=0.0, posinf=0.0, neginf=0.0)
 
     # Value expectile loss.
     v_loss = expectile_loss(q_pred_target.detach() - out_s["v"], tau=tau).mean()
 
-    # Twin Q loss.
-    q1_loss = F.smooth_l1_loss(out_a["q1"], q_target)
-    q2_loss = F.smooth_l1_loss(out_a["q2"], q_target)
-    q_loss = q1_loss + q2_loss
+    # Twin Q loss (only actual state-transition purchases/picks/crate).
+    after_mask = action_type == 0
+    if bool(after_mask.any().item()):
+        q1_loss = F.smooth_l1_loss(out_a["q1"][after_mask], q_target[after_mask])
+        q2_loss = F.smooth_l1_loss(out_a["q2"][after_mask], q_target[after_mask])
+        q_loss = q1_loss + q2_loss
+    else:
+        q_loss = zero
 
     # Meta-action Q losses.
     meta_q = model.score_meta_action(out_s["state_h"], meta_feats)
@@ -310,12 +356,16 @@ def compute_iql_loss(
     if bool(meta_mask.any().item()):
         selected = meta_q.gather(1, meta_idx.unsqueeze(1)).squeeze(1)
         meta_loss = meta_loss + F.smooth_l1_loss(
-            selected[meta_mask], q_pred_target.detach()[meta_mask]
+            selected[meta_mask], q_target[meta_mask]
         )
     hex_mask = action_type == 4
     if bool(hex_mask.any().item()):
         adv_target = (q_target - out_s["v"].detach())[hex_mask]
         meta_loss = meta_loss + F.smooth_l1_loss(meta_q[:, 3][hex_mask], adv_target)
+    lock_mask = action_type == 5
+    if bool(lock_mask.any().item()):
+        lock_q = model.score_lock_action(out_s["state_h"], out_a["state_h"], lock_feats)
+        meta_loss = meta_loss + F.smooth_l1_loss(lock_q[lock_mask], q_target[lock_mask])
 
     # Advantage-weighted candidate ranking loss (AWAC-style).
     rank_loss = zero
@@ -385,6 +435,7 @@ def compute_iql_loss(
 
 __all__ = [
     "BuildRLNet",
+    "LOCK_FEAT_DIM",
     "compute_iql_loss",
     "expectile_loss",
 ]

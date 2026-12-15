@@ -26,8 +26,10 @@ from brotato_ml.models.rl_agent_net import BuildRLNet, compute_iql_loss, expecti
 from brotato_ml.policies.collector_policy import AVOID_HEXTECH_IDS, CollectorPolicy
 from brotato_ml.policies.rl_policy import PureRLPolicy
 from brotato_ml.rl_dataset import (
+    LOCK_FEAT_DIM,
     RLTransitionDataset,
     collate_rl_batch,
+    extract_lock_feats,
     extract_meta_feats,
     load_rl_transitions,
     split_rl_transitions_by_run,
@@ -357,6 +359,104 @@ def write_synthetic_rl_episodes(episodes_dir: Path, catalog) -> None:
         with (episodes_dir / f"{run_id}.jsonl").open("w", encoding="utf-8") as handle:
             for rec in records:
                 handle.write(json.dumps(rec) + "\n")
+
+
+def write_lock_episode(episodes_dir: Path, catalog) -> dict:
+    episodes_dir.mkdir(parents=True, exist_ok=True)
+    run_id = "rl-lock-run"
+    state = make_state(catalog, "character_well_rounded", wave=1, gold=50, danger=6)
+    shop_offers = [
+        {
+            "index": 0,
+            "kind": "item",
+            "id": "item_coffee",
+            "tier": 0,
+            "price": 10,
+            "locked": False,
+            "can_buy": True,
+            "would_combine": False,
+            "advisor_score": 12.0,
+            "effects": [["stat_attack_speed", 5.0]],
+        },
+        {
+            "index": 1,
+            "kind": "weapon",
+            "id": "weapon_fist_2",
+            "weapon_id": "weapon_fist",
+            "tier": 1,
+            "type": "melee",
+            "sets": ["set_unarmed"],
+            "base_damage": 8.0,
+            "cooldown": 0.65,
+            "range": 125.0,
+            "scaling": [["stat_melee_damage", 1.0]],
+            "price": 100,
+            "locked": False,
+            "can_buy": False,
+            "would_combine": False,
+            "advisor_score": 9.0,
+            "effects": [],
+        },
+    ]
+    shop_req = {
+        "type": "decide_shop",
+        "req_id": 12,
+        "run_id": run_id,
+        "build_state": copy.deepcopy(state),
+        "reroll_price": 6,
+        "rerolls_used": 0,
+        "can_reroll": True,
+        "offers": shop_offers,
+    }
+    records = [
+        {
+            "type": "run_start",
+            "event": "run_start",
+            "req_id": 1,
+            "run_id": run_id,
+            "character_id": "character_well_rounded",
+            "danger": 6,
+            "starting_weapon": "weapon_smg_1",
+        },
+        {
+            "type": "decide_shop",
+            "event": "decide_shop",
+            "req_id": shop_req["req_id"],
+            "run_id": run_id,
+            "build_state": copy.deepcopy(state),
+            "request": shop_req,
+            "response": {"action": "lock", "index": 1, "explore": False, "score": 0.0},
+            "action": "lock",
+            "index": 1,
+        },
+        {
+            "type": "wave_end",
+            "event": "wave_end",
+            "req_id": 20,
+            "run_id": run_id,
+            "wave": 1,
+            "result": "ok",
+            "damage_taken": 2.0,
+            "hits_taken": 1,
+            "gold_earned": 30.0,
+            "build_state": copy.deepcopy(state),
+        },
+        {
+            "type": "run_end",
+            "event": "run_end",
+            "req_id": 99,
+            "run_id": run_id,
+            "won": False,
+            "final_wave": 1,
+            "character_id": "character_well_rounded",
+            "danger": 6,
+            "final_build_state": copy.deepcopy(state),
+        },
+    ]
+    with (episodes_dir / f"{run_id}.jsonl").open("w", encoding="utf-8") as handle:
+        for rec in records:
+            handle.write(json.dumps(rec) + "\n")
+    return state
 
 
 def setUpModule() -> None:
@@ -895,6 +995,130 @@ class TestPureRLPolicy(unittest.TestCase):
             )
         self.assertEqual(res["action"], "buy")
         self.assertEqual(res["index"], 0)
+
+
+    def test_4_lock_action_type_feats_and_lock_mlp_gradients(self):
+        catalog = _STATE["catalog"]
+        self.assertEqual(LOCK_FEAT_DIM, 6)
+        with tempfile.TemporaryDirectory() as tmp:
+            episodes_dir = Path(tmp) / "lock_episodes"
+            write_lock_episode(episodes_dir, catalog)
+            samples, _ = load_rl_transitions(
+                [episodes_dir], catalog, target_danger=6
+            )
+            lock_samples = [
+                s
+                for s in samples
+                if s.get("event") == "decide_shop" and s.get("action") == "lock"
+            ]
+            self.assertEqual(len(lock_samples), 1)
+            lock_sample = lock_samples[0]
+            self.assertEqual(lock_sample["action_type"], 5)
+            self.assertEqual(lock_sample["lock_feats"].shape, (LOCK_FEAT_DIM,))
+            self.assertTrue(np.all(np.isfinite(lock_sample["lock_feats"])))
+            self.assertGreater(
+                float(np.max(np.abs(lock_sample["lock_feats"]))), 0.0
+            )
+            # Lock afterstate must encode the locked item (price=0 hypothetical).
+            self.assertNotEqual(
+                lock_sample["afterstate"]["weapon_feats"].tobytes(),
+                lock_sample["state_before"]["weapon_feats"].tobytes(),
+            )
+            feats = extract_lock_feats(
+                {"price": 100, "kind": "weapon", "would_combine": True},
+                {"offers": [{"locked": True}, {"locked": False}]},
+                {"gold": 50, "wave": 4},
+            )
+            self.assertEqual(feats.shape, (LOCK_FEAT_DIM,))
+            self.assertAlmostEqual(float(feats[0]), 1.0, places=5)
+            self.assertAlmostEqual(float(feats[1]), 0.5, places=5)
+            self.assertAlmostEqual(float(feats[2]), 0.25, places=5)
+            self.assertAlmostEqual(float(feats[3]), 0.2, places=5)
+            self.assertAlmostEqual(float(feats[4]), 1.0, places=5)
+            self.assertAlmostEqual(float(feats[5]), 1.0, places=5)
+
+            dataset = RLTransitionDataset(samples)
+            batch = collate_rl_batch([dataset[i] for i in range(len(samples))])
+            self.assertEqual(
+                batch["lock_feats"].shape, (len(samples), LOCK_FEAT_DIM)
+            )
+            self.assertEqual(batch["lock_feats"].dtype, torch.float32)
+
+            model = BuildRLNet(catalog.num_augments, d_model=32, dropout=0.0)
+            target = BuildRLNet(catalog.num_augments, d_model=32, dropout=0.0)
+            target.load_state_dict(model.state_dict())
+            loss, metrics = compute_iql_loss(model, target, batch)
+            self.assertTrue(torch.isfinite(loss))
+            for value in metrics.values():
+                self.assertTrue(math.isfinite(float(value)))
+            model.zero_grad()
+            loss.backward()
+            lock_params = list(model.lock_mlp.parameters())
+            self.assertTrue(
+                any(
+                    p.grad is not None and float(p.grad.abs().sum().item()) > 0.0
+                    for p in lock_params
+                )
+            )
+            for p in lock_params:
+                if p.grad is not None:
+                    self.assertTrue(torch.all(torch.isfinite(p.grad)))
+
+    def test_5_existing_lock_policy_uses_score_lock_action_not_free_qmin(self):
+        policy = PureRLPolicy(
+            _STATE["catalog"],
+            _STATE["checkpoint_path"],
+            device="auto",
+            temperature=0.0,
+            epsilon=0.0,
+            wean_alpha=0.0,
+            target_danger=6,
+        )
+        state = make_state(
+            _STATE["catalog"], "character_well_rounded", wave=5, gold=60
+        )
+        offer = {
+            "index": 0,
+            "kind": "weapon",
+            "id": "weapon_fist_2",
+            "weapon_id": "weapon_fist",
+            "tier": 1,
+            "type": "melee",
+            "sets": ["set_unarmed"],
+            "price": 999,
+            "locked": False,
+            "can_buy": False,
+            "would_combine": False,
+            "advisor_score": 50.0,
+            "effects": [],
+        }
+        d_model = policy.model.d_model
+        # Free-item Q is very high, but learned lock head says locking is bad.
+        fake_outputs = {
+            "state_h": torch.zeros((2, d_model)),
+            "q_min": torch.tensor([0.9, 5.0]),
+        }
+        fake_meta = torch.tensor([[0.0, 0.5, 0.0, 0.0]])  # shop_go_q = 0.5
+        fake_lock_q = torch.tensor([-1.0])
+        with mock.patch.object(
+            policy, "_forward_states", return_value=fake_outputs
+        ), mock.patch.object(
+            policy.model, "score_meta_action", return_value=fake_meta
+        ), mock.patch.object(
+            policy.model, "score_lock_action", return_value=fake_lock_q
+        ) as lock_mock:
+            res = policy.decide_shop(
+                {
+                    "type": "decide_shop",
+                    "build_state": state,
+                    "can_reroll": False,
+                    "reroll_price": 0,
+                    "offers": [offer],
+                }
+            )
+        self.assertGreaterEqual(lock_mock.call_count, 1)
+        self.assertIn(res["action"], ("go", "buy"))
+        self.assertNotEqual(res["action"], "lock")
 
 
 class TestCollectorExploreWeapons(unittest.TestCase):

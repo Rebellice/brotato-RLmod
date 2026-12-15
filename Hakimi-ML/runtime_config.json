@@ -4,12 +4,13 @@
   "time_scale": 3.0,
   "autoloop": true,
   "collect_combat": false,
-  "mode": "collect",
+  "mode": "rl_collect",
   "target_chars": [
     "character_well_rounded",
     "character_brawler",
     "character_mage"
   ],
   "target_danger": 6,
-  "prior_blend": 0.2
+  "prior_blend": 0.2,
+  "wean_alpha": 0.0
 }

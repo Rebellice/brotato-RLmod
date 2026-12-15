@@ -29,6 +29,7 @@ from .features import (
 )
 
 META_FEAT_DIM = 8
+LOCK_FEAT_DIM = 6
 
 
 def _finite(value: Any, default: float = 0.0) -> float:
@@ -56,6 +57,38 @@ def _as_bool(value: Any) -> bool:
 
 def _clamp01(value: float) -> float:
     return max(0.0, min(1.0, float(value)))
+
+
+def extract_lock_feats(
+    offer: Mapping[str, Any], req: Mapping[str, Any], state: Mapping[str, Any]
+) -> np.ndarray:
+    """Return the finite 6D shop-lock feature vector."""
+    offer = offer if isinstance(offer, Mapping) else {}
+    req = req if isinstance(req, Mapping) else {}
+    state = state if isinstance(state, Mapping) else {}
+    gold = max(0.0, _finite(state.get("gold", 0.0), 0.0))
+    wave = max(1.0, _finite(state.get("wave", 1.0), 1.0))
+    price = max(0.0, _finite(offer.get("price", 0.0), 0.0))
+    offers_raw = req.get("offers") if isinstance(req.get("offers"), list) else []
+    locked_count = sum(
+        1
+        for o in offers_raw
+        if isinstance(o, Mapping) and _as_bool(o.get("locked", False))
+    )
+    kind = str(offer.get("kind", "") or "").strip().lower()
+    would_combine = 1.0 if _as_bool(offer.get("would_combine", False)) else 0.0
+    vec = np.asarray(
+        [
+            min(5.0, price / 100.0),
+            min(5.0, max(0.0, price - gold) / 100.0),
+            min(1.5, locked_count / 4.0),
+            min(1.5, wave / 20.0),
+            1.0 if kind == "weapon" else 0.0,
+            would_combine,
+        ],
+        dtype=np.float32,
+    )
+    return np.nan_to_num(vec, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
 
 
 def extract_meta_feats(
@@ -369,6 +402,7 @@ def load_rl_transitions(
 
             afterstate: dict[str, Any]
             action_type = 0
+            lock_feats = np.zeros((LOCK_FEAT_DIM,), dtype=np.float32)
             cands_after: list[dict[str, Any]] = []
             cand_pos = -1
             meta_req: Mapping[str, Any] = request
@@ -488,8 +522,27 @@ def load_rl_transitions(
                     cands_after = selectable
                     action_type = 0
                 elif action == "lock":
-                    afterstate = state_before
-                    action_type = 0
+                    chosen_offer = None
+                    for p, raw in offers:
+                        if _offer_position(raw, p) == action_index:
+                            chosen_offer = raw
+                            break
+                    if chosen_offer is None:
+                        for p, raw in offers:
+                            if (not _as_bool(raw.get("can_buy", False))) and (
+                                not _as_bool(raw.get("locked", False))
+                            ):
+                                chosen_offer = raw
+                                break
+                    if chosen_offer is None:
+                        chosen_offer = {}
+                    afterstate = apply_hypothetical_shop_offer(
+                        state_before, {**chosen_offer, "price": 0.0}
+                    )
+                    action_type = 5
+                    lock_feats = extract_lock_feats(
+                        chosen_offer, request, state_before
+                    )
                 elif action == "reroll":
                     afterstate = state_before
                     action_type = 1
@@ -586,6 +639,7 @@ def load_rl_transitions(
                 "afterstate": _encode_features(afterstate, catalog),
                 "next_state": _encode_features(next_state, catalog),
                 "meta_feats": extract_meta_feats(meta_req, state_before),
+                "lock_feats": lock_feats,
                 "action_type": int(action_type),
                 "wave_reward": float(wave_info.get("reward", 0.0)),
                 "mc_return": float(wave_info.get("mc_return", 0.0)),
@@ -724,6 +778,15 @@ class RLTransitionDataset(torch.utils.data.Dataset):
                 ),
                 dtype=torch.float32,
             ),
+            "lock_feats": torch.tensor(
+                np.asarray(
+                    sample.get(
+                        "lock_feats", np.zeros(LOCK_FEAT_DIM, dtype=np.float32)
+                    ),
+                    dtype=np.float32,
+                ),
+                dtype=torch.float32,
+            ),
             "action_type": torch.tensor(int(sample.get("action_type", 0)), dtype=torch.long),
             "wave_reward": torch.tensor(float(sample.get("wave_reward", 0.0)), dtype=torch.float32),
             "mc_return": torch.tensor(float(sample.get("mc_return", 0.0)), dtype=torch.float32),
@@ -781,6 +844,7 @@ def collate_rl_batch(batch: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         "afterstate": afterstate,
         "next_state": next_state,
         "meta_feats": torch.stack([item["meta_feats"] for item in batch], dim=0),
+        "lock_feats": torch.stack([item["lock_feats"] for item in batch], dim=0),
         "action_type": torch.stack([item["action_type"] for item in batch], dim=0),
         "wave_reward": torch.stack([item["wave_reward"] for item in batch], dim=0),
         "mc_return": torch.stack([item["mc_return"] for item in batch], dim=0),
@@ -795,9 +859,11 @@ def collate_rl_batch(batch: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
 
 
 __all__ = [
+    "LOCK_FEAT_DIM",
     "META_FEAT_DIM",
     "RLTransitionDataset",
     "collate_rl_batch",
+    "extract_lock_feats",
     "extract_meta_feats",
     "load_rl_transitions",
     "split_rl_transitions_by_run",
