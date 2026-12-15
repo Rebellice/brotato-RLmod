@@ -1,0 +1,215 @@
+﻿param(
+    [string]$Preset = '',
+    [switch]$DryRun
+)
+
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$OutputEncoding = [System.Text.Encoding]::UTF8
+
+$MLRoot = 'C:\XboxGames\Brotato\mods-src\Hakimi-ML'
+$ExePath = 'C:\XboxGames\Brotato\Brotato.exe'
+$RuntimeCfg = Join-Path $MLRoot 'runtime_config.json'
+$NoTexPck = Join-Path $MLRoot 'no_textures.pck'
+$UserCfg = Join-Path $env:APPDATA 'Brotato\hakimi_ml.json'
+
+function Stop-XboxBrotatoOnly {
+    $xbox = @(Get-CimInstance Win32_Process -Filter "Name='Brotato.exe'" -ErrorAction SilentlyContinue | Where-Object {
+        $_.ExecutablePath -and $_.ExecutablePath.StartsWith('C:\XboxGames\Brotato\', [System.StringComparison]::OrdinalIgnoreCase)
+    })
+    foreach ($p in $xbox) {
+        Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
+    }
+    if ($xbox.Count -gt 0) {
+        Write-Host ("[清理] 已安全关闭 {0} 个工程版 Brotato 进程（未触碰 Steam 版）。" -f $xbox.Count) -ForegroundColor Yellow
+    }
+}
+
+function Restore-MLRuntimeState {
+    if (Test-Path $RuntimeCfg) {
+        try {
+            $raw = Get-Content $RuntimeCfg -Raw -Encoding UTF8
+            $cfg = $raw | ConvertFrom-Json
+            if ($null -ne $cfg) {
+                $cfg.enabled = $false
+                $json = $cfg | ConvertTo-Json -Depth 10
+                [System.IO.File]::WriteAllText($RuntimeCfg, $json + "`n", [System.Text.UTF8Encoding]::new($false))
+            }
+        } catch {
+            Write-Warning ("恢复 runtime_config.json 失败: {0}" -f $_)
+        }
+    }
+    if (Test-Path $UserCfg) {
+        Remove-Item $UserCfg -Force -ErrorAction SilentlyContinue
+    }
+    $wpRoot = Join-Path $MLRoot 'worker_profiles'
+    if (Test-Path $wpRoot) {
+        Get-ChildItem -Path $wpRoot -Filter 'hakimi_ml.json' -Recurse -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+    }
+    Write-Host '[清理] 已恢复 runtime_config.json enabled=false 并清理隔离配置。' -ForegroundColor DarkGray
+}
+
+function Read-IntDefault([string]$Prompt, [int]$Default, [int]$Min, [int]$Max) {
+    $raw = Read-Host ("{0} [默认 {1}]" -f $Prompt, $Default)
+    if ([string]::IsNullOrWhiteSpace($raw)) {
+        return $Default
+    }
+    $val = 0
+    if ([int]::TryParse($raw.Trim(), [ref]$val)) {
+        return [math]::Min($Max, [math]::Max($Min, $val))
+    }
+    return $Default
+}
+
+function Read-DoubleDefault([string]$Prompt, [double]$Default, [double]$Min, [double]$Max) {
+    $raw = Read-Host ("{0} [默认 {1}]" -f $Prompt, $Default)
+    if ([string]::IsNullOrWhiteSpace($raw)) {
+        return $Default
+    }
+    $val = 0.0
+    if ([double]::TryParse($raw.Trim(), [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$val)) {
+        return [math]::Min($Max, [math]::Max($Min, $val))
+    }
+    return $Default
+}
+
+$d6Count = 0
+$d6Dir = Join-Path $MLRoot 'data_rl\replay'
+if (Test-Path $d6Dir) {
+    $d6Count = @(Get-ChildItem -Path $d6Dir -Filter '*.jsonl' -Recurse -ErrorAction SilentlyContinue).Count
+}
+$d8Count = 0
+$d8Dir = Join-Path $MLRoot 'data_rl\replay_d8'
+if (Test-Path $d8Dir) {
+    $d8Count = @(Get-ChildItem -Path $d8Dir -Filter '*.jsonl' -Recurse -ErrorAction SilentlyContinue).Count
+}
+
+Write-Host ''
+Write-Host '============================================================' -ForegroundColor Cyan
+Write-Host '   Hakimi-ML 土豆兄弟离线->在线强化学习一键启动器' -ForegroundColor Cyan
+Write-Host '   全周期无渲染 + 1x1 假贴图省 80% 显存 + 隔离沙盒存档' -ForegroundColor DarkCyan
+Write-Host '============================================================' -ForegroundColor Cyan
+Write-Host ("当前已累计回放: Danger 6 = {0} 个文件 | Danger 8 = {1} 个文件" -f $d6Count, $d8Count)
+Write-Host ''
+Write-Host '  [1] 边玩边训（推荐，直接回车） : 4 并发 × 6x | Danger 6 | 10 轮×12 局 (~1 GB 显存)'
+Write-Host '  [2] 挂机全速（离开电脑/通宵）   : 8 并发 × 6x | Danger 6 | 25 轮×16 局 (~2 GB 显存, ~120 局/时)'
+Write-Host '  [3] 海克斯污染挑战（Danger 8）  : 6 并发 × 6x | Danger 8 | 15 轮×12 局 (独立经验池)'
+Write-Host '  [4] 自定义参数'
+Write-Host ''
+
+$choice = $Preset.Trim()
+if ([string]::IsNullOrWhiteSpace($choice)) {
+    $rawChoice = Read-Host '请选择模式编号 [1-4，默认 1]'
+    $choice = if ($null -eq $rawChoice) { '1' } else { $rawChoice.Trim() }
+    if ([string]::IsNullOrWhiteSpace($choice)) {
+        $choice = '1'
+    }
+}
+
+$workers = 4
+$timeScale = 6.0
+$danger = 6
+$rounds = 10
+$runsPerRound = 12
+
+switch ($choice) {
+    '1' {
+        $workers = 4; $timeScale = 6.0; $danger = 6; $rounds = 10; $runsPerRound = 12
+    }
+    '2' {
+        $workers = 8; $timeScale = 6.0; $danger = 6; $rounds = 25; $runsPerRound = 16
+    }
+    '3' {
+        $workers = 6; $timeScale = 6.0; $danger = 8; $rounds = 15; $runsPerRound = 12
+    }
+    '4' {
+        $workers = Read-IntDefault '并发 Worker 数 (1-12)' 6 1 12
+        $danger = Read-IntDefault '目标难度 Danger (5-8)' 6 5 8
+        $rounds = Read-IntDefault '在线自进化轮数 Rounds' 15 1 100
+        $runsPerRound = Read-IntDefault '每轮采集局数 Runs/Round' 12 1 100
+        $timeScale = Read-DoubleDefault '物理加速倍率 TimeScale (1-20)' 6.0 1.0 20.0
+    }
+    default {
+        Write-Host ("未知选项 '{0}'，自动使用默认模式 [1] 边玩边训。" -f $choice) -ForegroundColor Yellow
+        $choice = '1'
+    }
+}
+
+if ($danger -eq 8) {
+    $replayDir = 'data_rl/replay_d8'
+    $outDir = 'checkpoints_rl_d8'
+    $warmstartTarget = 32
+} else {
+    $replayDir = 'data_rl/replay'
+    $outDir = 'checkpoints_rl'
+    $warmstartTarget = 48
+}
+
+if (-not (Test-Path $NoTexPck)) {
+    Write-Host '[准备] 未检测到 no_textures.pck，正在自动生成 1x1 假贴图覆盖包...' -ForegroundColor Yellow
+    if (-not $DryRun) {
+        Push-Location $MLRoot
+        try {
+            & python scripts/build_no_textures_pck.py
+            if ($LASTEXITCODE -ne 0) {
+                throw "build_no_textures_pck.py 失败 (exit=$LASTEXITCODE)"
+            }
+        } finally {
+            Pop-Location
+        }
+    }
+}
+
+$pyArgs = @(
+    '-u', 'scripts/rl_loop.py',
+    '--replay-dir', $replayDir,
+    '--out-dir', $outDir,
+    '--exe', $ExePath,
+    '--workers', "$workers",
+    '--time-scale', ($timeScale.ToString([System.Globalization.CultureInfo]::InvariantCulture)),
+    '--fast-headless',
+    '--danger', "$danger",
+    '--warmstart-target', "$warmstartTarget",
+    '--warmstart-epochs', '30',
+    '--rounds', "$rounds",
+    '--runs-per-round', "$runsPerRound",
+    '--round-epochs', '20',
+    '--lr', '2e-4',
+    '--batch-size', '128',
+    '--temp-start', '0.25',
+    '--temp-end', '0.08',
+    '--eps-start', '0.08',
+    '--eps-end', '0.02',
+    '--watchdog-sec', '75'
+)
+
+Write-Host ''
+Write-Host ("[启动配置] 模式={0} | workers={1} | time_scale={2}x | danger={3} | rounds={4}x{5}" -f $choice, $workers, $timeScale, $danger, $rounds, $runsPerRound) -ForegroundColor Green
+Write-Host ("[命令预览] python {0}" -f ($pyArgs -join ' ')) -ForegroundColor DarkGray
+Write-Host ''
+
+if ($DryRun) {
+    Write-Host '[DryRun] 校验完成，未启动游戏进程。' -ForegroundColor Cyan
+    exit 0
+}
+
+Push-Location $MLRoot
+try {
+    & python @pyArgs
+    $exitCode = $LASTEXITCODE
+    Write-Host ''
+    if ($exitCode -eq 0) {
+        Write-Host '[完成] 本轮训练已顺利结束！' -ForegroundColor Green
+    } else {
+        Write-Host ("[结束] 训练退出码: {0}" -f $exitCode) -ForegroundColor Yellow
+    }
+} finally {
+    Pop-Location
+    Stop-XboxBrotatoOnly
+    Restore-MLRuntimeState
+}
+
+if ([string]::IsNullOrWhiteSpace($Preset)) {
+    Write-Host ''
+    [void](Read-Host '按回车键关闭窗口')
+}

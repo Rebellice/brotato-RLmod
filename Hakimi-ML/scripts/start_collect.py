@@ -75,15 +75,17 @@ def _prepare_worker_appdata(worker_idx: int, active_cfg: dict) -> Path:
     # Seed once so saves, unlocks, difficulty, and mod profiles carry over without locking Steam APPDATA.
     if src_brotato.exists() and not (worker_brotato / "mod_user_profiles.json").exists():
         skip_dirs = {"logs", "brotato_online_runs"}
+        skip_names = {"hakimi_ml.json", "botato_runs.jsonl"}
+        ignore_fn = shutil.ignore_patterns("*.bak", "*.log", "hakimi_ml.json", "botato_runs.jsonl")
         for item in src_brotato.iterdir():
-            if item.name == "hakimi_ml.json" or item.name.endswith(".log"):
+            if item.name in skip_names or item.name.endswith((".log", ".bak")):
                 continue
             dst = worker_brotato / item.name
             if item.is_dir():
                 if item.name in skip_dirs:
                     continue
                 if not dst.exists():
-                    shutil.copytree(item, dst, dirs_exist_ok=True)
+                    shutil.copytree(item, dst, dirs_exist_ok=True, ignore=ignore_fn)
             elif item.is_file():
                 if not dst.exists():
                     shutil.copy2(item, dst)

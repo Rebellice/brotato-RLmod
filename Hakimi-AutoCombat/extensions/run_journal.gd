@@ -184,6 +184,8 @@ func _write_wave(main) -> void:
 			"gold_after": p0_gold,
 			"death_time": p0_death,
 		})
+	if ml_bridge != null and ml_bridge.has_method("is_headless_render") and bool(ml_bridge.is_headless_render()):
+		return
 	_append(to_json(line))
 
 

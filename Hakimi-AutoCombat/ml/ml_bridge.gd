@@ -46,6 +46,7 @@ var _window_shrunk: bool = false
 var _vs_render_loop_api: int = -1
 var _jitter_saved: bool = false
 var _saved_jitter_fix: float = 0.5
+var _saving_disabled_by_us: bool = false
 
 var _run_id: String = ""
 var _run_active: bool = false
@@ -89,6 +90,11 @@ func _ready() -> void:
 
 
 func _exit_tree() -> void:
+	if _saving_disabled_by_us:
+		var dbg = get_node_or_null("/root/DebugService")
+		if dbg != null and ("disable_saving" in dbg):
+			dbg.disable_saving = false
+		_saving_disabled_by_us = false
 	if _render_loop_off and _vs_render_loop_api == 1:
 		VisualServer.set_render_loop_enabled(true)
 		_render_loop_off = false
@@ -313,7 +319,17 @@ func _apply_render_state() -> void:
 		if _render_loop_off and _vs_render_loop_api == 1:
 			VisualServer.set_render_loop_enabled(true)
 			_render_loop_off = false
+		if _saving_disabled_by_us:
+			var dbg_off = get_node_or_null("/root/DebugService")
+			if dbg_off != null and ("disable_saving" in dbg_off):
+				dbg_off.disable_saving = false
+			_saving_disabled_by_us = false
 		return
+	if not _saving_disabled_by_us:
+		var dbg_on = get_node_or_null("/root/DebugService")
+		if dbg_on != null and ("disable_saving" in dbg_on) and not bool(dbg_on.disable_saving):
+			dbg_on.disable_saving = true
+			_saving_disabled_by_us = true
 	if not _window_shrunk:
 		OS.window_size = Vector2(320, 180)
 		OS.vsync_enabled = false

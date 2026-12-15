@@ -626,7 +626,8 @@ class HakimiMLServer:
     def _write_record(self, run_id: str, record: Mapping[str, Any]) -> None:
         handle = self._get_episode_file(run_id)
         handle.write(json.dumps(record, ensure_ascii=False) + "\n")
-        handle.flush()
+        if record.get("type") in ("wave_end", "run_end"):
+            handle.flush()
 
     def _log_event(self, run_id: str, record: Mapping[str, Any]) -> None:
         self._write_record(run_id, record)
