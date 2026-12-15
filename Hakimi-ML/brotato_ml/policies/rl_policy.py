@@ -7,6 +7,7 @@ import math
 import random
 import re
 import threading
+import time
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -58,6 +59,7 @@ class PureRLPolicy:
         temperature: float = 0.0,
         epsilon: float = 0.0,
         wean_alpha: float = 0.0,
+        ucb_beta: float = 0.0,
         target_chars: Sequence[str] | None = None,
         target_danger: int = 6,
     ) -> None:
@@ -75,17 +77,41 @@ class PureRLPolicy:
         self.temperature = max(0.0, _finite(temperature, 0.0))
         self.epsilon = max(0.0, min(1.0, _finite(epsilon, 0.0)))
         self.wean_alpha = max(0.0, _finite(wean_alpha, 0.0))
+        self.ucb_beta = _finite(ucb_beta, 0.0)
         self.target_chars = (
             [str(c) for c in target_chars] if target_chars else list(DEFAULT_TARGET_CHARS)
         )
         self.target_danger = int(target_danger)
         self.rng = random.Random()
+        self._model_lock = threading.RLock()
 
-        checkpoint = torch.load(
-            self.checkpoint_path, map_location="cpu", weights_only=False
-        )
+        models, info = self._load_models_from_checkpoint(self.checkpoint_path)
+        self.models: list[BuildRLNet] = models
+        self.model: BuildRLNet = models[0]
+        self.ensemble_size: int = len(models)
+        self.checkpoint_info: dict[str, Any] = info
+
+        self._char_cycle = 0
+        self._char_lock = threading.Lock()
+
+    def _load_models_from_checkpoint(
+        self, checkpoint_path: str | Path
+    ) -> tuple[list[BuildRLNet], dict[str, Any]]:
+        path_str = str(checkpoint_path)
+        checkpoint: Any = None
+        last_exc: Exception | None = None
+        for _attempt in range(4):
+            try:
+                checkpoint = torch.load(path_str, map_location="cpu", weights_only=False)
+                break
+            except (PermissionError, EOFError, RuntimeError) as exc:
+                last_exc = exc
+                time.sleep(0.05)
+        if checkpoint is None and last_exc is not None:
+            raise last_exc
         if not isinstance(checkpoint, Mapping):
-            raise ValueError(f"Invalid RL checkpoint at {self.checkpoint_path}")
+            raise ValueError(f"Invalid RL checkpoint at {path_str}")
+
         saved_kwargs = checkpoint.get("model_kwargs")
         if not isinstance(saved_kwargs, Mapping):
             saved_kwargs = {}
@@ -103,16 +129,56 @@ class PureRLPolicy:
         if "feat_dim" not in kwargs:
             kwargs["feat_dim"] = int(self.catalog.feat_dim)
 
-        self.model = BuildRLNet(num_augments=num_augments, **kwargs)
-        state_dict = checkpoint.get("model_state_dict", checkpoint)
-        if not isinstance(state_dict, Mapping):
-            raise ValueError(f"Checkpoint at {self.checkpoint_path} has no model_state_dict")
-        self.model.load_state_dict(state_dict)
-        self.model.to(self.device)
-        self.model.eval()
+        ens_list = checkpoint.get("ensemble_state_dicts")
+        state_dicts: list[Mapping[str, Any]] = []
+        if isinstance(ens_list, list):
+            state_dicts = [sd for sd in ens_list if isinstance(sd, Mapping)]
+        if not state_dicts:
+            single = checkpoint.get("model_state_dict", checkpoint)
+            if not isinstance(single, Mapping):
+                raise ValueError(f"Checkpoint at {path_str} has no model_state_dict")
+            state_dicts = [single]
 
-        self._char_cycle = 0
-        self._char_lock = threading.Lock()
+        loaded: list[BuildRLNet] = []
+        for state_dict in state_dicts:
+            net = BuildRLNet(num_augments=num_augments, **kwargs)
+            net.load_state_dict(state_dict)
+            net.to(self.device)
+            net.eval()
+            loaded.append(net)
+
+        info = {
+            "ensemble_size": len(loaded),
+            "d_model": int(loaded[0].d_model),
+            "n_layers": int(kwargs.get("n_layers", 1)),
+            "val_loss": _finite(checkpoint.get("val_loss", 0.0), 0.0),
+            "checkpoint": path_str,
+        }
+        return loaded, info
+
+    def reload_checkpoint(
+        self,
+        checkpoint_path: str | Path,
+        *,
+        temperature: float | None = None,
+        epsilon: float | None = None,
+        ucb_beta: float | None = None,
+    ) -> dict[str, Any]:
+        """Thread-safely load new ensemble/model weights without blocking live actors."""
+        new_models, info = self._load_models_from_checkpoint(checkpoint_path)
+        with self._model_lock:
+            self.models = new_models
+            self.model = new_models[0]
+            self.ensemble_size = len(new_models)
+            self.checkpoint_path = str(checkpoint_path)
+            self.checkpoint_info = dict(info)
+            if temperature is not None:
+                self.temperature = max(0.0, _finite(temperature, self.temperature))
+            if epsilon is not None:
+                self.epsilon = max(0.0, min(1.0, _finite(epsilon, self.epsilon)))
+            if ucb_beta is not None:
+                self.ucb_beta = _finite(ucb_beta, self.ucb_beta)
+        return dict(info)
 
     # ------------------------------------------------------------------
     # Helpers
@@ -173,12 +239,17 @@ class PureRLPolicy:
                 break
         return chosen, chosen != greedy
 
-    def _forward_states(self, states: Sequence[Mapping[str, Any]]) -> dict[str, torch.Tensor]:
+    def _forward_states(self, states: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+        with self._model_lock:
+            models = list(self.models)
+            primary = self.model
+            ucb_beta = float(self.ucb_beta)
+
         state_list = list(states)
         if not state_list:
             device = self.device
             return {
-                "state_h": torch.zeros((0, self.model.d_model), device=device),
+                "state_h": torch.zeros((0, primary.d_model), device=device),
                 "q_min": torch.zeros((0,), device=device),
             }
         encoded = [encode_build_state(state, self.catalog) for state in state_list]
@@ -191,9 +262,79 @@ class PureRLPolicy:
             else:
                 tensor = tensor.to(device=self.device, dtype=torch.float32)
             batch[name] = tensor
+
         with torch.no_grad():
-            outputs = self.model(batch)
-        return outputs
+            if len(models) <= 1:
+                return primary(batch)
+            member_outs = [m(batch) for m in models]
+            q_stack = torch.stack([out["q_min"] for out in member_outs], dim=0)
+            q_mean = q_stack.mean(dim=0)
+            q_std = q_stack.std(dim=0, unbiased=False)
+            q_agg = q_mean + ucb_beta * q_std
+            return {
+                "state_h": member_outs[0]["state_h"],
+                "q_min": q_agg,
+                "q_mean": q_mean,
+                "q_std": q_std,
+                "member_state_h": [out["state_h"] for out in member_outs],
+                "_models": models,
+                "_ucb_beta": ucb_beta,
+            }
+
+    def _score_meta_outputs(
+        self, outputs: Mapping[str, Any], meta_feats: torch.Tensor
+    ) -> torch.Tensor:
+        member_h = outputs.get("member_state_h")
+        models = outputs.get("_models")
+        if (
+            not isinstance(member_h, list)
+            or not isinstance(models, list)
+            or len(models) <= 1
+            or len(member_h) != len(models)
+        ):
+            with torch.no_grad():
+                return self.model.score_meta_action(outputs["state_h"][0:1], meta_feats)
+        ucb_beta = float(outputs.get("_ucb_beta", self.ucb_beta))
+        with torch.no_grad():
+            scores = torch.stack(
+                [m.score_meta_action(h[0:1], meta_feats) for m, h in zip(models, member_h)],
+                dim=0,
+            )
+            return scores.mean(dim=0) + ucb_beta * scores.std(dim=0, unbiased=False)
+
+    def _score_lock_outputs(
+        self,
+        outputs: Mapping[str, Any],
+        item_slice_start: int,
+        lock_feats_batch: torch.Tensor,
+    ) -> torch.Tensor:
+        member_h = outputs.get("member_state_h")
+        models = outputs.get("_models")
+        n_items = int(lock_feats_batch.shape[0])
+        if (
+            not isinstance(member_h, list)
+            or not isinstance(models, list)
+            or len(models) <= 1
+            or len(member_h) != len(models)
+        ):
+            h_base = outputs["state_h"][0:1].expand(n_items, -1)
+            h_items = outputs["state_h"][item_slice_start:]
+            with torch.no_grad():
+                return self.model.score_lock_action(h_base, h_items, lock_feats_batch)
+        ucb_beta = float(outputs.get("_ucb_beta", self.ucb_beta))
+        with torch.no_grad():
+            scores = torch.stack(
+                [
+                    m.score_lock_action(
+                        h[0:1].expand(n_items, -1),
+                        h[item_slice_start:],
+                        lock_feats_batch,
+                    )
+                    for m, h in zip(models, member_h)
+                ],
+                dim=0,
+            )
+            return scores.mean(dim=0) + ucb_beta * scores.std(dim=0, unbiased=False)
 
     def _scan_q(self, states: Sequence[Mapping[str, Any]]) -> list[float]:
         outputs = self._forward_states(states)
@@ -366,8 +507,8 @@ class PureRLPolicy:
             }
 
         # Compare expected reroll gain vs learned hextech_reroll_bonus.
-        meta_q = self.model.score_meta_action(
-            state_h[0:1], self._meta_feats_tensor(req, build_state)
+        meta_q = self._score_meta_outputs(
+            outputs, self._meta_feats_tensor(req, build_state)
         )
         bonus = float(meta_q[0, 3].detach().cpu().item())
         safe_ranked = [
@@ -463,8 +604,8 @@ class PureRLPolicy:
 
         outputs = self._forward_states(states)
         q_all = outputs["q_min"].detach().cpu().numpy().reshape(-1).tolist()
-        meta_q = self.model.score_meta_action(
-            outputs["state_h"][0:1], self._meta_feats_tensor(req, build_state)
+        meta_q = self._score_meta_outputs(
+            outputs, self._meta_feats_tensor(req, build_state)
         )
         shop_reroll_q = float(meta_q[0, 0].detach().cpu().item())
         shop_go_q = float(meta_q[0, 1].detach().cpu().item())
@@ -482,8 +623,6 @@ class PureRLPolicy:
                 {"action": "buy", "index": int(item["index"]), "score": score}
             )
         if lockables:
-            h_base = outputs["state_h"][0:1]
-            h_lock_items = outputs["state_h"][1 + len(buyables) :]
             lock_feats_batch = torch.from_numpy(
                 np.stack(
                     [
@@ -493,19 +632,16 @@ class PureRLPolicy:
                     axis=0,
                 )
             ).to(device=self.device, dtype=torch.float32)
-            with torch.no_grad():
-                lock_q = (
-                    self.model.score_lock_action(
-                        h_base.expand(len(lockables), -1),
-                        h_lock_items,
-                        lock_feats_batch,
-                    )
-                    .detach()
-                    .cpu()
-                    .numpy()
-                    .reshape(-1)
-                    .tolist()
+            lock_q = (
+                self._score_lock_outputs(
+                    outputs, 1 + len(buyables), lock_feats_batch
                 )
+                .detach()
+                .cpu()
+                .numpy()
+                .reshape(-1)
+                .tolist()
+            )
             for j, item in enumerate(lockables):
                 candidates.append(
                     {
@@ -568,8 +704,8 @@ class PureRLPolicy:
             )
         outputs = self._forward_states(states)
         q_all = outputs["q_min"].detach().cpu().numpy().reshape(-1).tolist()
-        meta_q = self.model.score_meta_action(
-            outputs["state_h"][0:1], self._meta_feats_tensor(req, build_state)
+        meta_q = self._score_meta_outputs(
+            outputs, self._meta_feats_tensor(req, build_state)
         )
         upgrade_reroll_q = float(meta_q[0, 2].detach().cpu().item())
 

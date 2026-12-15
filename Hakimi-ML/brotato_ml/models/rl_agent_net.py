@@ -283,6 +283,16 @@ def _meta_index(action_type: torch.Tensor) -> torch.Tensor:
     return (action_type - 1).clamp(0, 3)
 
 
+def _masked_smooth_l1(
+    pred: torch.Tensor, target: torch.Tensor, mask: torch.Tensor
+) -> torch.Tensor:
+    """Compute smooth-L1 mean over masked elements without host synchronization."""
+    mask_f = mask.to(dtype=pred.dtype)
+    count = mask_f.sum()
+    per_el = F.smooth_l1_loss(pred, target, reduction="none")
+    return (per_el * mask_f).sum() / count.clamp_min(1.0)
+
+
 def compute_iql_loss(
     model: BuildRLNet,
     target_model: BuildRLNet,
@@ -291,7 +301,8 @@ def compute_iql_loss(
     tau: float = 0.70,
     gamma: float = 0.96,
     return_scale: float = 10.0,
-) -> tuple[torch.Tensor, dict[str, float]]:
+    return_tensor_metrics: bool = False,
+) -> tuple[torch.Tensor, dict[str, Any]]:
     """Compute IQL + AWAC-weighted ranking loss for one RL batch."""
     zero = model.v_head.weight.sum() * 0.0
     out_s = model(batch["state_before"])
@@ -342,30 +353,23 @@ def compute_iql_loss(
 
     # Twin Q loss (only actual state-transition purchases/picks/crate).
     after_mask = action_type == 0
-    if bool(after_mask.any().item()):
-        q1_loss = F.smooth_l1_loss(out_a["q1"][after_mask], q_target[after_mask])
-        q2_loss = F.smooth_l1_loss(out_a["q2"][after_mask], q_target[after_mask])
-        q_loss = q1_loss + q2_loss
-    else:
-        q_loss = zero
+    q_loss = _masked_smooth_l1(out_a["q1"], q_target, after_mask) + _masked_smooth_l1(
+        out_a["q2"], q_target, after_mask
+    )
 
     # Meta-action Q losses.
     meta_q = model.score_meta_action(out_s["state_h"], meta_feats)
-    meta_loss = zero
     meta_mask = (action_type >= 1) & (action_type <= 3)
-    if bool(meta_mask.any().item()):
-        selected = meta_q.gather(1, meta_idx.unsqueeze(1)).squeeze(1)
-        meta_loss = meta_loss + F.smooth_l1_loss(
-            selected[meta_mask], q_target[meta_mask]
-        )
+    selected = meta_q.gather(1, meta_idx.unsqueeze(1)).squeeze(1)
+    meta_loss = _masked_smooth_l1(selected, q_target, meta_mask)
+
     hex_mask = action_type == 4
-    if bool(hex_mask.any().item()):
-        adv_target = (q_target - out_s["v"].detach())[hex_mask]
-        meta_loss = meta_loss + F.smooth_l1_loss(meta_q[:, 3][hex_mask], adv_target)
+    adv_target = q_target - out_s["v"].detach()
+    meta_loss = meta_loss + _masked_smooth_l1(meta_q[:, 3], adv_target, hex_mask)
+
     lock_mask = action_type == 5
-    if bool(lock_mask.any().item()):
-        lock_q = model.score_lock_action(out_s["state_h"], out_a["state_h"], lock_feats)
-        meta_loss = meta_loss + F.smooth_l1_loss(lock_q[lock_mask], q_target[lock_mask])
+    lock_q = model.score_lock_action(out_s["state_h"], out_a["state_h"], lock_feats)
+    meta_loss = meta_loss + _masked_smooth_l1(lock_q, q_target, lock_mask)
 
     # Advantage-weighted candidate ranking loss (AWAC-style).
     rank_loss = zero
@@ -380,20 +384,20 @@ def compute_iql_loss(
             }
             cand_out = model(flat)["q_min"].reshape(bsz, k)
             valid_rows = (cand_mask.sum(dim=1) >= 2.0) & (batch["cand_pos"] >= 0)
-            if bool(valid_rows.any().item()):
-                mask_bool = cand_mask > 0.5
-                logits = cand_out.masked_fill(~mask_bool, -1e9)
-                log_probs = F.log_softmax(logits, dim=1)
-                pos = batch["cand_pos"].clamp(0, max(0, k - 1)).long()
-                chosen_logp = log_probs.gather(1, pos.unsqueeze(1)).squeeze(1)
-                adv_weight = torch.exp(
-                    torch.clamp((q_target - out_s["v"].detach()) * 2.0, -3.0, 3.0)
-                )
-                weights = torch.where(
-                    valid_rows, adv_weight, torch.zeros_like(adv_weight)
-                )
-                denom = weights.sum().clamp_min(1e-6)
-                rank_loss = -(weights * chosen_logp).sum() / denom
+            mask_bool = cand_mask > 0.5
+            logits = cand_out.masked_fill(~mask_bool, -1e9)
+            log_probs = F.log_softmax(logits, dim=1)
+            pos = batch["cand_pos"].clamp(0, max(0, k - 1)).long()
+            chosen_logp = log_probs.gather(1, pos.unsqueeze(1)).squeeze(1)
+            adv_weight = torch.exp(
+                torch.clamp((q_target - out_s["v"].detach()) * 2.0, -3.0, 3.0)
+            )
+            weights = torch.where(
+                valid_rows, adv_weight, torch.zeros_like(adv_weight)
+            )
+            has_valid = valid_rows.any().to(dtype=weights.dtype)
+            denom = weights.sum().clamp_min(1e-6)
+            rank_loss = (-(weights * chosen_logp).sum() / denom) * has_valid
 
     # Auxiliary survival / remaining-waves losses.
     aux_loss = zero
@@ -412,6 +416,16 @@ def compute_iql_loss(
 
     total = v_loss + q_loss + meta_loss + 0.5 * rank_loss + aux_loss
     total = torch.nan_to_num(total, nan=0.0, posinf=0.0, neginf=0.0)
+
+    if return_tensor_metrics:
+        return total, {
+            "loss": total.detach(),
+            "v_loss": v_loss.detach(),
+            "q_loss": q_loss.detach(),
+            "meta_loss": meta_loss.detach(),
+            "rank_loss": rank_loss.detach(),
+            "aux_loss": aux_loss.detach(),
+        }
 
     def _f(value: Any) -> float:
         try:

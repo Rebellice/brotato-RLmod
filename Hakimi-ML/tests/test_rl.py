@@ -1350,5 +1350,297 @@ class TestDrainBestAndEarlyStop(unittest.TestCase):
             self.assertEqual(seen_train_init, [None, str(best_p)])
 
 
+class TestAsyncPipelineAndEnsemble(unittest.TestCase):
+    def test_1_branchless_iql_loss_and_tensor_metrics(self):
+        catalog = _STATE["catalog"]
+        samples, _ = load_rl_transitions([_STATE["episodes_dir"]], catalog, target_danger=6)
+        ds = RLTransitionDataset(samples)
+        batch = collate_rl_batch([ds[i] for i in range(min(8, len(ds)))])
+        model = BuildRLNet(catalog.num_augments, feat_dim=catalog.feat_dim, d_model=32, n_layers=1, dropout=0.0)
+        target = BuildRLNet(catalog.num_augments, feat_dim=catalog.feat_dim, d_model=32, n_layers=1, dropout=0.0)
+        target.load_state_dict(model.state_dict())
+        model.eval()
+        target.eval()
+
+        loss_f, m_float = compute_iql_loss(model, target, batch, return_tensor_metrics=False)
+        loss_t, m_tensor = compute_iql_loss(model, target, batch, return_tensor_metrics=True)
+        self.assertAlmostEqual(float(loss_f.item()), float(loss_t.item()), places=5)
+        for key in ("loss", "v_loss", "q_loss", "meta_loss", "rank_loss", "aux_loss"):
+            self.assertIsInstance(m_tensor[key], torch.Tensor)
+            self.assertAlmostEqual(float(m_float[key]), float(m_tensor[key].item()), places=5)
+
+        # Edge batch where all action_type values are 0 (all meta/hex/lock masks empty).
+        zero_meta = copy.deepcopy(batch)
+        zero_meta["action_type"] = torch.zeros_like(batch["action_type"])
+        zero_meta["cand_pos"] = torch.full_like(batch["cand_pos"], -1)
+        z_loss, z_m = compute_iql_loss(model, target, zero_meta, return_tensor_metrics=True)
+        self.assertTrue(torch.isfinite(z_loss))
+        self.assertAlmostEqual(float(z_m["meta_loss"].item()), 0.0, places=6)
+        self.assertAlmostEqual(float(z_m["rank_loss"].item()), 0.0, places=6)
+
+    def test_2_ensemble_training_checkpoint_and_ucb_policy(self):
+        catalog = _STATE["catalog"]
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "ens_ckpt"
+            args = train_rl.build_arg_parser().parse_args(
+                [
+                    "--episodes-dirs",
+                    str(_STATE["episodes_dir"]),
+                    "--out-dir",
+                    str(out_dir),
+                    "--target-danger",
+                    "6",
+                    "--epochs",
+                    "2",
+                    "--d-model",
+                    "64",
+                    "--n-layers",
+                    "2",
+                    "--n-heads",
+                    "4",
+                    "--ensemble-size",
+                    "3",
+                    "--batch-size",
+                    "16",
+                    "--device",
+                    "cpu",
+                    "--no-gpu-resident",
+                ]
+            )
+            summary = train_rl.run_training(args)
+            self.assertEqual(summary["ensemble_size"], 3)
+            self.assertEqual(summary["n_layers"], 2)
+            self.assertEqual(len(summary["member_val_losses"]), 3)
+
+            best_path = out_dir / "rl_agent_best.pt"
+            ckpt = torch.load(best_path, map_location="cpu", weights_only=False)
+            self.assertEqual(ckpt["checkpoint_version"], 2)
+            self.assertEqual(ckpt["ensemble_size"], 3)
+            self.assertEqual(len(ckpt["ensemble_state_dicts"]), 3)
+            self.assertIn("model_state_dict", ckpt)
+
+            policy_ucb = PureRLPolicy(catalog, best_path, device="cpu", ucb_beta=0.30, target_danger=6)
+            policy_lcb = PureRLPolicy(catalog, best_path, device="cpu", ucb_beta=-0.30, target_danger=6)
+            self.assertEqual(policy_ucb.ensemble_size, 3)
+
+            state = make_state(catalog, "character_well_rounded", wave=4, gold=80)
+            states = [
+                state,
+                apply_hypothetical_starting_weapon("character_well_rounded", {"id": "weapon_smg_1"}, 6),
+            ]
+            out_ucb = policy_ucb._forward_states(states)
+            out_lcb = policy_lcb._forward_states(states)
+            self.assertIn("q_std", out_ucb)
+            self.assertGreater(float(out_ucb["q_std"].sum().item()), 0.0)
+            self.assertTrue(
+                torch.all(out_ucb["q_min"] >= out_lcb["q_min"] - 1e-6).item()
+            )
+
+            shop_res = policy_ucb.decide_shop(
+                {
+                    "type": "decide_shop",
+                    "build_state": state,
+                    "can_reroll": True,
+                    "reroll_price": 6,
+                    "offers": [
+                        {
+                            "index": 0,
+                            "kind": "item",
+                            "id": "item_coffee",
+                            "price": 10,
+                            "can_buy": True,
+                            "locked": False,
+                            "effects": [["stat_attack_speed", 5.0]],
+                        },
+                        {
+                            "index": 1,
+                            "kind": "weapon",
+                            "id": "weapon_fist_2",
+                            "weapon_id": "weapon_fist",
+                            "price": 200,
+                            "can_buy": False,
+                            "locked": False,
+                            "effects": [["stat_melee_damage", 1.0]],
+                        },
+                    ],
+                }
+            )
+            self.assertIn(shop_res["action"], ("buy", "lock", "reroll", "go"))
+            self.assertTrue(math.isfinite(float(shop_res["score"])))
+
+            hex_res = policy_ucb.decide_hextech(
+                {
+                    "type": "decide_hextech",
+                    "build_state": state,
+                    "tier": "gold",
+                    "rerolls_left": 2,
+                    "offers": [
+                        {"index": i, "id": str(catalog.augments[i]["id"]), "tier": "gold", "can_pick": True, "can_reroll": True}
+                        for i in range(3)
+                    ],
+                }
+            )
+            self.assertIn(hex_res["action"], ("pick", "reroll"))
+
+    def test_3_hot_reload_policy_and_arch_upgrade(self):
+        catalog = _STATE["catalog"]
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            v1_path = tmp_p / "v1.pt"
+            net1 = BuildRLNet(catalog.num_augments, feat_dim=catalog.feat_dim, d_model=32, n_layers=1)
+            torch.save(
+                {"model_state_dict": net1.state_dict(), "model_kwargs": {"num_augments": catalog.num_augments, "feat_dim": catalog.feat_dim, "d_model": 32, "n_layers": 1, "n_heads": 4}},
+                v1_path,
+            )
+            v2_path = tmp_p / "v2.pt"
+            nets = [BuildRLNet(catalog.num_augments, feat_dim=catalog.feat_dim, d_model=64, n_layers=2) for _ in range(3)]
+            torch.save(
+                {
+                    "checkpoint_version": 2,
+                    "ensemble_size": 3,
+                    "model_state_dict": nets[0].state_dict(),
+                    "ensemble_state_dicts": [n.state_dict() for n in nets],
+                    "model_kwargs": {"num_augments": catalog.num_augments, "feat_dim": catalog.feat_dim, "d_model": 64, "n_layers": 2, "n_heads": 4},
+                    "val_loss": 1.11,
+                },
+                v2_path,
+            )
+            srv = HakimiMLServer(
+                mode="rl_collect",
+                target_danger=6,
+                checkpoint=str(v1_path),
+                policy_device="cpu",
+                ucb_beta=0.0,
+                data_dir=tmp_p / "ep",
+                catalog=catalog,
+            )
+            self.assertEqual(srv.policy.ensemble_size, 1)
+            info = srv.hot_reload_policy(v2_path, temperature=0.12, epsilon=0.03, ucb_beta=0.22)
+            self.assertEqual(info["ensemble_size"], 3)
+            self.assertEqual(srv.policy.ensemble_size, 3)
+            self.assertAlmostEqual(srv.policy.ucb_beta, 0.22)
+            resp = srv._dispatch(
+                {
+                    "type": "decide_shop",
+                    "req_id": 9,
+                    "run_id": "hot-reload-test",
+                    "build_state": make_state(catalog, "character_mage", wave=2, gold=40),
+                    "can_reroll": True,
+                    "reroll_price": 6,
+                    "offers": [
+                        {"index": 0, "kind": "item", "id": "item_coffee", "price": 10, "can_buy": True, "locked": False, "effects": [["stat_attack_speed", 5.0]]}
+                    ],
+                }
+            )
+            self.assertEqual(resp["type"], "decision")
+            self.assertIn(resp["action"], ("buy", "reroll", "go"))
+            srv._close_episode_file("hot-reload-test")
+
+    def test_4_async_loop_pipelining_and_hot_reload(self):
+        catalog = _STATE["catalog"]
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            replay_dir = tmp_p / "replay"
+            out_dir = tmp_p / "out"
+            replay_dir.mkdir(parents=True, exist_ok=True)
+            out_dir.mkdir(parents=True, exist_ok=True)
+
+            # Seed initial v2 checkpoint so actors start immediately.
+            init_ckpt = out_dir / "rl_agent_best.pt"
+            nets = [BuildRLNet(catalog.num_augments, feat_dim=catalog.feat_dim, d_model=64, n_layers=2) for _ in range(2)]
+            torch.save(
+                {
+                    "checkpoint_version": 2,
+                    "ensemble_size": 2,
+                    "model_state_dict": nets[0].state_dict(),
+                    "ensemble_state_dicts": [n.state_dict() for n in nets],
+                    "model_kwargs": {"num_augments": catalog.num_augments, "feat_dim": catalog.feat_dim, "d_model": 64, "n_layers": 2, "n_heads": 4},
+                    "val_loss": 1.5,
+                },
+                init_ckpt,
+            )
+
+            train_calls = []
+
+            async def fake_spawn(argv, label, proc_holder=None):
+                train_calls.append((label, list(argv)))
+                await asyncio.sleep(0.05)
+                summary = {
+                    "dataset_stats": {"runs": 4 + len(train_calls), "wins": 0, "avg_wave": 6.0, "median_wave": 6.0, "max_wave": 10, "avg_total_return": 10.0, "unique_starting_weapons": 2, "starting_weapons": [], "per_char": {}, "transitions": 40},
+                    "best_val_loss": 1.2 - 0.1 * len(train_calls),
+                    "best_val_v_loss": 0.1,
+                    "best_val_q_loss": 0.2,
+                    "best_epoch": 2,
+                    "epochs": 2,
+                }
+                (out_dir / "rl_train_summary.json").write_text(json.dumps(summary), encoding="utf-8")
+                return 0, 0.05
+
+            args = rl_loop.build_arg_parser().parse_args(
+                [
+                    "--async-pipeline",
+                    "--replay-dir",
+                    str(replay_dir),
+                    "--out-dir",
+                    str(out_dir),
+                    "--warmstart-target",
+                    "0",
+                    "--rounds",
+                    "2",
+                    "--runs-per-round",
+                    "2",
+                    "--d-model",
+                    "64",
+                    "--n-layers",
+                    "2",
+                    "--ensemble-size",
+                    "2",
+                    "--ucb-beta",
+                    "0.25",
+                    "--policy-device",
+                    "cpu",
+                    "--port",
+                    "0",
+                ]
+            )
+
+            created_servers: list[HakimiMLServer] = []
+            orig_cls = HakimiMLServer
+
+            def capture_server(*a, **kw):
+                srv = orig_cls(*a, **kw)
+                created_servers.append(srv)
+                return srv
+
+            async def feed_runs_and_run():
+                async def _feeder():
+                    while not created_servers:
+                        await asyncio.sleep(0.01)
+                    srv = created_servers[0]
+                    for idx in range(6):
+                        await asyncio.sleep(0.03)
+                        if srv._stop_event is not None and srv._stop_event.is_set():
+                            break
+                        rid = f"async-run-{idx}"
+                        srv._dispatch({"type": "run_start", "run_id": rid, "character_id": "character_mage", "danger": 6})
+                        srv._dispatch({"type": "run_end", "run_id": rid, "final_wave": 6, "won": False})
+
+                with mock.patch("brotato_ml.server.HakimiMLServer", side_effect=capture_server), mock.patch.object(
+                    rl_loop, "_spawn_train_subprocess", side_effect=fake_spawn
+                ):
+                    feeder_task = asyncio.create_task(_feeder())
+                    hist = await rl_loop._run_async_pipeline(args)
+                    feeder_task.cancel()
+                    await asyncio.gather(feeder_task, return_exceptions=True)
+                    return hist
+
+            history = asyncio.run(feed_runs_and_run())
+            self.assertEqual(len(train_calls), 2)
+            self.assertEqual(len(history), 2)
+            self.assertEqual([h["mode"] for h in history], ["pure_rl_async", "pure_rl_async"])
+            hist_disk = json.loads((out_dir / "rl_history.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(hist_disk), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

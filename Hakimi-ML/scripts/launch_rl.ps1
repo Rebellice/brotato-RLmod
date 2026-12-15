@@ -87,7 +87,7 @@ if (Test-Path $d8Dir) {
 Write-Host ''
 Write-Host '============================================================' -ForegroundColor Cyan
 Write-Host '   Hakimi-ML 土豆兄弟离线->在线强化学习一键启动器' -ForegroundColor Cyan
-Write-Host '   全周期无渲染 + 1x1 假贴图省 80% 显存 + 隔离沙盒存档' -ForegroundColor DarkCyan
+Write-Host '   异步流水线: CPU常驻多开采集 + RX 9070 XT 后台5模型集成训练 + 零停机热更新' -ForegroundColor DarkCyan
 Write-Host '============================================================' -ForegroundColor Cyan
 Write-Host ("当前已累计回放: Danger 6 = {0} 个文件 | Danger 8 = {1} 个文件" -f $d6Count, $d8Count)
 Write-Host ''
@@ -162,6 +162,8 @@ if (-not (Test-Path $NoTexPck)) {
 
 $pyArgs = @(
     '-u', 'scripts/rl_loop.py',
+    '--async-pipeline',
+    '--train-on-start',
     '--replay-dir', $replayDir,
     '--out-dir', $outDir,
     '--exe', $ExePath,
@@ -170,12 +172,22 @@ $pyArgs = @(
     '--fast-headless',
     '--danger', "$danger",
     '--warmstart-target', "$warmstartTarget",
-    '--warmstart-epochs', '30',
+    '--warmstart-epochs', '35',
     '--rounds', "$rounds",
     '--runs-per-round', "$runsPerRound",
-    '--round-epochs', '20',
+    '--round-epochs', '35',
+    '--d-model', '128',
+    '--n-layers', '2',
+    '--n-heads', '4',
+    '--ensemble-size', '5',
+    '--dropout', '0.25',
+    '--weight-decay', '0.02',
+    '--patience', '6',
     '--lr', '2e-4',
-    '--batch-size', '128',
+    '--batch-size', '256',
+    '--ucb-beta', '0.25',
+    '--policy-device', 'cpu',
+    '--gpu-resident',
     '--temp-start', '0.25',
     '--temp-end', '0.08',
     '--eps-start', '0.08',
@@ -198,6 +210,10 @@ if ($DryRun) {
 }
 
 New-Item -ItemType Directory -Path $logDir -Force | Out-Null
+$gppRunning = @(Get-Process -Name 'GamePPLite' -ErrorAction SilentlyContinue)
+if ($gppRunning.Count -gt 0) {
+    Write-Host '[提示] 检测到游戏加加 (GamePPLite) 正在运行，其 GPP64.dll 注入无渲染窗口会白吃约 48% CPU。建议把 C:\XboxGames\Brotato\Brotato.exe 加入屏蔽名单或关闭游戏内监控。' -ForegroundColor Yellow
+}
 Stop-XboxBrotatoOnly
 Write-Host '[准备] 正在打包最新工程版 Mod...' -ForegroundColor DarkCyan
 & python 'C:\XboxGames\Brotato\mods-src\build_mod.py'

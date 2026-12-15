@@ -9,9 +9,12 @@ Round 1..K: collect self-play episodes with PureRLPolicy (wean_alpha=0.0,
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
+import os
 import shutil
 import sys
+import time
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -191,6 +194,19 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--gamma", type=float, default=0.96)
     parser.add_argument("--dropout", type=float, default=0.20)
     parser.add_argument("--d-model", dest="d_model", type=int, default=64)
+    parser.add_argument("--n-layers", dest="n_layers", type=int, default=1)
+    parser.add_argument("--n-heads", dest="n_heads", type=int, default=4)
+    parser.add_argument("--ensemble-size", dest="ensemble_size", type=int, default=1)
+    parser.add_argument("--ucb-beta", dest="ucb_beta", type=float, default=0.0)
+    parser.add_argument("--policy-device", dest="policy_device", default="auto")
+    parser.add_argument(
+        "--gpu-resident",
+        dest="gpu_resident",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+    )
+    parser.add_argument("--async-pipeline", dest="async_pipeline", action="store_true")
+    parser.add_argument("--train-on-start", dest="train_on_start", action="store_true")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--patience", type=int, default=6)
     parser.add_argument("--device", default="auto")
@@ -211,13 +227,29 @@ def build_arg_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _train_once(
+def _atomic_write_json(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    for _attempt in range(4):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            time.sleep(0.05)
+    os.replace(tmp, path)
+
+
+def _train_argv(
     args: argparse.Namespace,
     replay_dir: Path,
     out_dir: Path,
     epochs: int,
     init_checkpoint: str | None,
-) -> dict[str, Any]:
+    *,
+    seed_override: int | None = None,
+) -> list[str]:
+    seed_val = int(args.seed if seed_override is None else seed_override)
     argv = [
         "--episodes-dirs",
         str(replay_dir),
@@ -241,21 +273,436 @@ def _train_once(
         str(float(args.dropout)),
         "--d-model",
         str(int(args.d_model)),
+        "--n-layers",
+        str(max(1, int(getattr(args, "n_layers", 1)))),
+        "--n-heads",
+        str(max(1, int(getattr(args, "n_heads", 4)))),
+        "--ensemble-size",
+        str(max(1, int(getattr(args, "ensemble_size", 1)))),
         "--seed",
-        str(int(args.seed)),
+        str(seed_val),
         "--patience",
         str(int(getattr(args, "patience", 6))),
         "--device",
         str(args.device),
     ]
+    gpu_res = getattr(args, "gpu_resident", None)
+    if gpu_res is True:
+        argv.append("--gpu-resident")
+    elif gpu_res is False:
+        argv.append("--no-gpu-resident")
     if init_checkpoint:
         argv.extend(["--init-checkpoint", str(init_checkpoint)])
+    return argv
+
+
+def _train_once(
+    args: argparse.Namespace,
+    replay_dir: Path,
+    out_dir: Path,
+    epochs: int,
+    init_checkpoint: str | None,
+) -> dict[str, Any]:
+    argv = _train_argv(args, replay_dir, out_dir, epochs, init_checkpoint)
     train_rl.main(argv)
     summary_path = out_dir / "rl_train_summary.json"
     return json.loads(summary_path.read_text(encoding="utf-8"))
 
 
+async def _spawn_train_subprocess(
+    argv: list[str],
+    label: str,
+    proc_holder: list[Any] | None = None,
+) -> tuple[int, float]:
+    t0 = time.perf_counter()
+    cmd = [sys.executable, "-u", str(ROOT / "scripts" / "train_rl.py"), *argv]
+    proc = await asyncio.create_subprocess_exec(
+        *cmd,
+        cwd=str(ROOT),
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
+    )
+    if proc_holder is not None:
+        proc_holder[:] = [proc]
+    try:
+        assert proc.stdout is not None
+        while True:
+            raw = await proc.stdout.readline()
+            if not raw:
+                break
+            line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+            if line:
+                print(f"[{label}] {line}", flush=True)
+        rc = await proc.wait()
+        return int(rc), time.perf_counter() - t0
+    finally:
+        if proc_holder is not None:
+            proc_holder.clear()
+
+
+def _ckpt_arch_mismatch(ckpt_path: Path, args: argparse.Namespace) -> bool:
+    try:
+        import torch
+
+        ckpt = torch.load(str(ckpt_path), map_location="cpu", weights_only=False)
+        if not isinstance(ckpt, Mapping):
+            return True
+        kw = ckpt.get("model_kwargs")
+        if not isinstance(kw, Mapping):
+            return True
+        if int(kw.get("d_model", -1)) != int(args.d_model):
+            return True
+        if int(kw.get("n_layers", -1)) != max(1, int(getattr(args, "n_layers", 1))):
+            return True
+        if int(kw.get("n_heads", -1)) != max(1, int(getattr(args, "n_heads", 4))):
+            return True
+        ens_list = ckpt.get("ensemble_state_dicts")
+        cur_ens = len(ens_list) if isinstance(ens_list, list) else 1
+        if cur_ens != max(1, int(getattr(args, "ensemble_size", 1))):
+            return True
+        return False
+    except Exception:
+        return True
+
+
+def _schedule_for_round(args: argparse.Namespace, round_idx: int, rounds: int) -> tuple[float, float, float]:
+    frac = (round_idx - 1) / max(1, rounds - 1) if rounds > 1 else 0.0
+    temp = float(args.temp_start) + (float(args.temp_end) - float(args.temp_start)) * frac
+    eps = float(args.eps_start) + (float(args.eps_end) - float(args.eps_start)) * frac
+    base_ucb = float(getattr(args, "ucb_beta", 0.0))
+    ucb = base_ucb * (1.0 - 0.75 * frac)
+    return temp, eps, ucb
+
+
+async def _run_async_pipeline(args: argparse.Namespace) -> list[dict[str, Any]]:
+    from brotato_ml.server import HakimiMLServer
+
+    replay_dir = Path(args.replay_dir)
+    if not replay_dir.is_absolute():
+        replay_dir = (ROOT / replay_dir).resolve()
+    out_dir = Path(args.out_dir)
+    if not out_dir.is_absolute():
+        out_dir = (ROOT / out_dir).resolve()
+    replay_dir.mkdir(parents=True, exist_ok=True)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    # 1) Seed replay buffer cleanly and complete warmstart target if missing.
+    copied = seed_replay_buffer(replay_dir, args.seed_dirs, int(args.danger))
+    if copied:
+        print(f"[async_rl] seeded {copied} matching danger={args.danger} runs", flush=True)
+    completed = count_completed_matching(replay_dir, int(args.danger))
+    needed = max(0, int(args.warmstart_target) - completed)
+    if needed > 0:
+        print(f"[async_rl] warm-start: have {completed}, need {needed} more runs", flush=True)
+        _run_collect(
+            replay_dir=replay_dir,
+            port=int(args.port),
+            time_scale=float(args.time_scale),
+            danger=int(args.danger),
+            mode="collect",
+            max_runs=needed,
+            temperature=1.0,
+            epsilon=0.15,
+            checkpoint=None,
+            wean_alpha=0.0,
+            explore_weapons=True,
+            exe=args.exe,
+            workers=int(args.workers),
+            no_windowed=bool(args.no_windowed),
+            mods_path=args.mods_path,
+            with_audio=bool(args.with_audio),
+            headless_render=bool(args.headless_render),
+            watchdog_sec=float(args.watchdog_sec),
+            launch_steam=bool(args.launch_steam),
+        )
+
+    history: list[dict[str, Any]] = []
+    history_path = out_dir / "rl_history.json"
+    best_ckpt = out_dir / "rl_agent_best.pt"
+    latest_ckpt = out_dir / "rl_agent_latest.pt"
+    summary_path = out_dir / "rl_train_summary.json"
+    rounds = max(0, int(args.rounds))
+
+    # 2) Ensure an initial checkpoint exists before persistent actors start.
+    run_initial_gpu_train = False
+    if not best_ckpt.exists():
+        print("[async_rl] no checkpoint found; running initial GPU training before actor launch", flush=True)
+        summary = _train_once(
+            args,
+            replay_dir,
+            out_dir,
+            int(args.warmstart_epochs),
+            getattr(args, "init_checkpoint", None),
+        )
+        history.append(_round_record(0, "warmstart", summary))
+        _atomic_write_json(history_path, history)
+    else:
+        arch_mismatch = _ckpt_arch_mismatch(best_ckpt, args)
+        run_initial_gpu_train = bool(getattr(args, "train_on_start", False)) or arch_mismatch
+        if arch_mismatch:
+            print(
+                "[async_rl] existing checkpoint differs from target ensemble/arch; "
+                "actors will start immediately with current weights while GPU upgrades model in parallel",
+                flush=True,
+            )
+
+    policy_dev_arg = str(getattr(args, "policy_device", "auto") or "auto").strip().lower()
+    policy_device = "cpu" if policy_dev_arg == "auto" else policy_dev_arg
+
+    orig_cfg = start_collect._read_cfg()
+    active_cfg = dict(orig_cfg)
+    active_cfg.update(
+        {
+            "enabled": True,
+            "port": int(args.port),
+            "time_scale": float(args.time_scale),
+            "autoloop": True,
+            "collect_combat": False,
+            "headless_render": bool(args.headless_render),
+            "mode": "rl_collect",
+            "prior_blend": 0.20,
+            "wean_alpha": 0.0,
+            "target_danger": int(args.danger),
+        }
+    )
+    use_isolated = bool(args.exe) and (
+        bool(args.headless_render) or int(args.workers) >= 3
+    )
+    start_collect._write_cfg(start_collect.RUNTIME_CFG, active_cfg)
+    if (not use_isolated) and start_collect.USER_CFG.parent.exists():
+        start_collect._write_cfg(start_collect.USER_CFG, active_cfg)
+
+    init_temp, init_eps, init_ucb = _schedule_for_round(args, 1, max(1, rounds))
+    completed_runs = 0
+    run_event = asyncio.Event()
+
+    def _on_run_end(_info: Mapping[str, Any]) -> None:
+        nonlocal completed_runs
+        completed_runs += 1
+        run_event.set()
+
+    server = HakimiMLServer(
+        host="127.0.0.1",
+        port=int(args.port),
+        mode="rl_collect",
+        time_scale=float(args.time_scale),
+        target_chars=["character_well_rounded", "character_brawler", "character_mage"],
+        target_danger=int(args.danger),
+        epsilon=init_eps,
+        temperature=init_temp,
+        collect_combat=False,
+        autoloop=True,
+        max_waves=0,
+        max_runs=0,
+        checkpoint=str(best_ckpt if best_ckpt.exists() else latest_ckpt),
+        prior_blend=0.20,
+        wean_alpha=0.0,
+        explore_weapons=False,
+        headless_render=bool(args.headless_render),
+        drain_active=(bool(args.exe) and int(args.workers) >= 2),
+        drain_timeout_sec=120.0,
+        drain_min_wave=3,
+        policy_device=policy_device,
+        ucb_beta=init_ucb,
+        on_run_end=_on_run_end,
+        data_dir=replay_dir,
+    )
+
+    workers_procs: list[Any] = []
+    worker_appdatas: list[Path | None] = []
+    spawn_worker = None
+    restart_workers = None
+    watchdog_sec = float(args.watchdog_sec) if (args.launch_steam or args.exe) else 0.0
+
+    if args.exe:
+        exe = str(args.exe)
+        no_windowed = bool(args.no_windowed)
+        mods_path = args.mods_path
+        with_audio = bool(args.with_audio)
+        headless_render = bool(args.headless_render)
+        num_workers = max(1, int(args.workers))
+        stagger_sec = 1.0 if use_isolated else 2.5
+
+        def spawn_worker(worker_idx: int = 0):
+            w_appdata = None
+            if use_isolated:
+                w_appdata = start_collect._prepare_worker_appdata(worker_idx, active_cfg)
+            else:
+                start_collect._ensure_mod_active("Hakimi-AutoCombat")
+            if len(worker_appdatas) > worker_idx:
+                worker_appdatas[worker_idx] = w_appdata
+            return start_collect._launch_brotato_exe(
+                exe,
+                no_windowed,
+                mods_path=mods_path,
+                with_audio=with_audio,
+                headless_render=headless_render,
+                worker_index=worker_idx,
+                worker_appdata=w_appdata,
+            )
+
+        def restart_workers():
+            start_collect._terminate_workers(workers_procs)
+            n = len(workers_procs)
+            for idx in range(n):
+                workers_procs[idx] = spawn_worker(idx)
+                if idx < n - 1:
+                    time.sleep(stagger_sec)
+
+        print(
+            f"[async_rl] Launching {num_workers} persistent CPU Brotato worker(s) "
+            f"(policy_device={policy_device}, ensemble={max(1, int(getattr(args, 'ensemble_size', 1)))}, "
+            f"d_model={int(args.d_model)}, n_layers={max(1, int(getattr(args, 'n_layers', 1)))})...",
+            flush=True,
+        )
+        worker_appdatas = [None] * num_workers
+        for idx in range(num_workers):
+            workers_procs.append(spawn_worker(idx))
+            if idx < num_workers - 1:
+                time.sleep(stagger_sec)
+    elif args.launch_steam:
+        start_collect._launch_brotato_via_steam()
+
+    active_learner_proc: list[Any] = []
+    runs_per_round = max(1, int(args.runs_per_round))
+
+    async def _run_gpu_round(round_idx: int, mode_label: str, epochs: int, temp: float, eps: float, ucb: float) -> bool:
+        init_ckpt = str(best_ckpt if best_ckpt.exists() else latest_ckpt)
+        argv = _train_argv(
+            args,
+            replay_dir,
+            out_dir,
+            epochs,
+            init_ckpt,
+            seed_override=int(args.seed) + round_idx * 97,
+        )
+        runs_before = completed_runs
+        print(
+            f"[async_rl] round {round_idx}/{rounds} GPU trainer started in background "
+            f"while CPU actors keep running (completed_runs={runs_before})",
+            flush=True,
+        )
+        rc, dt = await _spawn_train_subprocess(argv, f"gpu r={round_idx}", active_learner_proc)
+        if rc != 0:
+            print(f"[async_rl] WARNING: GPU trainer round {round_idx} exited with code {rc} after {dt:.1f}s", flush=True)
+            return False
+        summary = json.loads(summary_path.read_text(encoding="utf-8"))
+        rec = _round_record(round_idx, mode_label, summary, temperature=temp, epsilon=eps)
+        history.append(rec)
+        _atomic_write_json(history_path, history)
+        reload_target = best_ckpt if best_ckpt.exists() else latest_ckpt
+        info = server.hot_reload_policy(
+            reload_target,
+            temperature=temp,
+            epsilon=eps,
+            ucb_beta=ucb,
+        )
+        runs_during = completed_runs - runs_before
+        print(
+            f"[async_rl] HOT-RELOADED round {round_idx}/{rounds}: "
+            f"ensemble={info.get('ensemble_size')} d_model={info.get('d_model')} "
+            f"avg_wave={rec['avg_wave']:.2f} val_loss={rec['val_loss']:.4f} "
+            f"gpu_sec={dt:.1f}s new_runs_during_gpu={runs_during} total_new_runs={completed_runs}",
+            flush=True,
+        )
+        return True
+
+    async def _learner_supervisor() -> None:
+        runs_at_last_train = 0
+        consecutive_failures = 0
+        if run_initial_gpu_train:
+            t0, e0, u0 = _schedule_for_round(args, 1, max(1, rounds))
+            ok = await _run_gpu_round(0, "warmstart_async", int(args.warmstart_epochs), t0, e0, u0)
+            if not ok:
+                consecutive_failures += 1
+
+        for r in range(1, rounds + 1):
+            temp, eps, ucb = _schedule_for_round(args, r, rounds)
+            while completed_runs - runs_at_last_train < runs_per_round:
+                run_event.clear()
+                if completed_runs - runs_at_last_train >= runs_per_round:
+                    break
+                await run_event.wait()
+            runs_at_last_train = completed_runs
+            ok = await _run_gpu_round(r, "pure_rl_async", int(args.round_epochs), temp, eps, ucb)
+            if ok:
+                consecutive_failures = 0
+            else:
+                consecutive_failures += 1
+                if consecutive_failures >= 3:
+                    print("[async_rl] 3 consecutive GPU trainer failures; stopping cleanly", flush=True)
+                    break
+
+        server.request_graceful_stop()
+
+    server_task = asyncio.create_task(server.serve_forever())
+    watchdog_task = None
+    if watchdog_sec > 0.0 or workers_procs:
+        watchdog_task = asyncio.create_task(
+            start_collect._watchdog_loop(
+                server,
+                watchdog_sec,
+                workers_procs=workers_procs if args.exe else None,
+                spawn_worker=spawn_worker,
+                restart_workers=restart_workers,
+            )
+        )
+    learner_task = asyncio.create_task(_learner_supervisor())
+
+    try:
+        await asyncio.gather(server_task, learner_task)
+    finally:
+        for t in (learner_task, watchdog_task):
+            if t is not None and not t.done():
+                t.cancel()
+        await asyncio.gather(
+            *[t for t in (learner_task, watchdog_task) if t is not None],
+            return_exceptions=True,
+        )
+        if active_learner_proc:
+            proc = active_learner_proc[0]
+            if proc.returncode is None:
+                try:
+                    proc.terminate()
+                    await asyncio.wait_for(proc.wait(), timeout=3.0)
+                except Exception:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+        if not server_task.done():
+            server.request_graceful_stop()
+            try:
+                await asyncio.wait_for(server_task, timeout=5.0)
+            except Exception:
+                server_task.cancel()
+                await asyncio.gather(server_task, return_exceptions=True)
+        if workers_procs:
+            print(f"[async_rl] Terminating {len(workers_procs)} Brotato worker(s)...", flush=True)
+            start_collect._terminate_workers(workers_procs)
+            workers_procs.clear()
+        orig_cfg["enabled"] = False
+        start_collect._write_cfg(start_collect.RUNTIME_CFG, orig_cfg)
+        if start_collect.USER_CFG.exists():
+            start_collect.USER_CFG.unlink()
+        for w_appdata in worker_appdatas:
+            if w_appdata is not None:
+                w_cfg = Path(w_appdata) / "Brotato" / "hakimi_ml.json"
+                if w_cfg.exists():
+                    w_cfg.unlink()
+        print("[async_rl] Restored runtime_config.json enabled=false and cleaned worker configs", flush=True)
+
+    return history
+
+
+def run_async_loop(args: argparse.Namespace) -> list[dict[str, Any]]:
+    return asyncio.run(_run_async_pipeline(args))
+
+
 def run_loop(args: argparse.Namespace) -> list[dict[str, Any]]:
+    if bool(getattr(args, "async_pipeline", False)):
+        return run_async_loop(args)
+
     replay_dir = Path(args.replay_dir)
     if not replay_dir.is_absolute():
         replay_dir = (ROOT / replay_dir).resolve()

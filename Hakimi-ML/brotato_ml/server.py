@@ -68,6 +68,9 @@ class HakimiMLServer:
         drain_active: bool = False,
         drain_timeout_sec: float = 120.0,
         drain_min_wave: int = 3,
+        policy_device: str = "auto",
+        ucb_beta: float = 0.0,
+        on_run_end: Any = None,
         data_dir: str | Path | None = None,
         catalog: HextechCatalog | None = None,
         policy: CollectorPolicy | None = None,
@@ -98,6 +101,9 @@ class HakimiMLServer:
         self.drain_active = bool(drain_active)
         self.drain_timeout_sec = max(1.0, float(drain_timeout_sec))
         self.drain_min_wave = max(1, int(drain_min_wave))
+        self.policy_device = str(policy_device or "auto")
+        self.ucb_beta = float(ucb_beta)
+        self.on_run_end = on_run_end
         self._waves_seen = 0
         self._runs_completed = 0
         self._run_wins = 0
@@ -126,10 +132,11 @@ class HakimiMLServer:
             self.policy = PureRLPolicy(
                 self.catalog,
                 self.checkpoint,
-                device="auto",
+                device=self.policy_device,
                 temperature=0.0 if eval_mode else self.temperature,
                 epsilon=0.0 if eval_mode else self.epsilon,
                 wean_alpha=self.wean_alpha,
+                ucb_beta=0.0 if eval_mode else self.ucb_beta,
                 target_chars=self.target_chars,
                 target_danger=self.target_danger,
             )
@@ -141,7 +148,7 @@ class HakimiMLServer:
                 self.policy = NeuralAfterstatePolicy(
                     self.catalog,
                     self.checkpoint,
-                    device="auto",
+                    device=self.policy_device,
                     temperature=0.0 if eval_mode else self.temperature,
                     epsilon=0.0 if eval_mode else self.epsilon,
                     prior_blend=self.prior_blend,
@@ -249,15 +256,95 @@ class HakimiMLServer:
         await self.start()
         assert self._server is not None
         print(f"[server] listening on {self.host}:{self.port} (mode={self.mode}, time_scale={self.time_scale}, autoloop={self.autoloop}, max_waves={self.max_waves}, max_runs={self.max_runs})", flush=True)
-        if self.max_waves > 0 or self.max_runs > 0:
+        if self._stop_event is None:
             self._stop_event = asyncio.Event()
-            try:
-                await self._stop_event.wait()
-            finally:
-                await self.stop()
+        try:
+            await self._stop_event.wait()
+        finally:
+            await self.stop()
+
+    def hot_reload_policy(
+        self,
+        checkpoint_path: str | Path,
+        *,
+        temperature: float | None = None,
+        epsilon: float | None = None,
+        ucb_beta: float | None = None,
+    ) -> dict[str, Any]:
+        """Atomically hot-reload RL weights/exploration schedule without stopping actors."""
+        if hasattr(self.policy, "reload_checkpoint"):
+            info = self.policy.reload_checkpoint(
+                checkpoint_path,
+                temperature=temperature,
+                epsilon=epsilon,
+                ucb_beta=ucb_beta,
+            )
+        else:
+            from .policies.rl_policy import PureRLPolicy
+
+            temp = self.temperature if temperature is None else float(temperature)
+            eps = self.epsilon if epsilon is None else float(epsilon)
+            ucb = self.ucb_beta if ucb_beta is None else float(ucb_beta)
+            new_policy = PureRLPolicy(
+                self.catalog,
+                checkpoint_path,
+                device=self.policy_device,
+                temperature=temp,
+                epsilon=eps,
+                wean_alpha=self.wean_alpha,
+                ucb_beta=ucb,
+                target_chars=self.target_chars,
+                target_danger=self.target_danger,
+            )
+            self.policy = new_policy
+            info = dict(getattr(new_policy, "checkpoint_info", {"checkpoint": str(checkpoint_path)}))
+        self.checkpoint = str(checkpoint_path)
+        if temperature is not None:
+            self.temperature = float(temperature)
+        if epsilon is not None:
+            self.epsilon = float(epsilon)
+        if ucb_beta is not None:
+            self.ucb_beta = float(ucb_beta)
+        return dict(info)
+
+    def _begin_drain_or_stop(self, reason: str) -> None:
+        if not self.drain_active:
+            print(f"[server] {reason}, stopping cleanly", flush=True)
+            self._schedule_stop()
             return
-        async with self._server:
-            await self._server.serve_forever()
+        if not self._draining:
+            deep = {
+                rid
+                for rid, info in self._runs.items()
+                if int(_num(info.get("wave", 0), 0)) >= self.drain_min_wave
+            }
+            if deep:
+                self._draining = True
+                self._drain_run_ids = deep
+                max_w = max(int(_num(self._runs[r].get("wave", 0), 0)) for r in deep)
+                print(
+                    f"[server] {reason}; draining {len(deep)} active deep run(s) "
+                    f"(max_wave={max_w}, timeout={self.drain_timeout_sec:.0f}s)...",
+                    flush=True,
+                )
+                try:
+                    loop = asyncio.get_running_loop()
+                    self._drain_timer = loop.call_later(
+                        self.drain_timeout_sec, self._on_drain_timeout
+                    )
+                except RuntimeError:
+                    self._drain_timer = None
+            else:
+                print(f"[server] {reason}, stopping cleanly", flush=True)
+                self._schedule_stop()
+
+    def request_graceful_stop(self) -> None:
+        """Stop an unbounded server while allowing deep in-flight runs to finish."""
+        if self._stop_event is None:
+            self._stop_event = asyncio.Event()
+        if self._stop_event.is_set():
+            return
+        self._begin_drain_or_stop("graceful stop requested")
 
     async def __aenter__(self) -> "HakimiMLServer":
         await self.start()
@@ -596,40 +683,28 @@ class HakimiMLServer:
         )
         self._drain_run_ids.discard(run_id)
         if self.max_runs > 0 and self._runs_completed >= self.max_runs:
-            if not self.drain_active:
-                print(f"[server] reached max_runs={self.max_runs}, stopping cleanly", flush=True)
-                self._schedule_stop()
-            elif not self._draining:
-                deep = {
-                    rid
-                    for rid, info in self._runs.items()
-                    if int(_num(info.get("wave", 0), 0)) >= self.drain_min_wave
-                }
-                if deep:
-                    self._draining = True
-                    self._drain_run_ids = deep
-                    max_w = max(int(_num(self._runs[r].get("wave", 0), 0)) for r in deep)
-                    print(
-                        f"[server] reached max_runs={self.max_runs}; draining {len(deep)} active deep run(s) "
-                        f"(max_wave={max_w}, timeout={self.drain_timeout_sec:.0f}s)...",
-                        flush=True,
-                    )
-                    try:
-                        loop = asyncio.get_running_loop()
-                        self._drain_timer = loop.call_later(
-                            self.drain_timeout_sec, self._on_drain_timeout
-                        )
-                    except RuntimeError:
-                        self._drain_timer = None
-                else:
-                    print(f"[server] reached max_runs={self.max_runs}, stopping cleanly", flush=True)
-                    self._schedule_stop()
+            if not self._draining:
+                self._begin_drain_or_stop(f"reached max_runs={self.max_runs}")
             else:
                 self._check_drain_complete()
+        elif self._draining:
+            self._check_drain_complete()
         self._close_episode_file(run_id)
         # Flush any leftover combat buffers for this run.
         for key in [k for k in self._combat_buffers if k[0] == run_id]:
             self._flush_combat(key[0], key[1])
+        if self.on_run_end is not None:
+            try:
+                self.on_run_end(
+                    {
+                        "run_id": run_id,
+                        "final_wave": final_wave,
+                        "won": won,
+                        "runs_completed": self._runs_completed,
+                    }
+                )
+            except Exception as exc:  # pragma: no cover - defensive
+                print(f"[server] on_run_end callback failed: {exc}", flush=True)
         return {"type": "ack", "req_id": msg.get("req_id"), "run_id": run_id}
 
     def _handle_combat_step(
