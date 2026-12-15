@@ -336,6 +336,15 @@ async def _spawn_train_subprocess(
         rc = await proc.wait()
         return int(rc), time.perf_counter() - t0
     finally:
+        if proc.returncode is None:
+            try:
+                proc.terminate()
+                await asyncio.wait_for(proc.wait(), timeout=1.5)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
         if proc_holder is not None:
             proc_holder.clear()
 
@@ -652,6 +661,17 @@ async def _run_async_pipeline(args: argparse.Namespace) -> list[dict[str, Any]]:
     try:
         await asyncio.gather(server_task, learner_task)
     finally:
+        if active_learner_proc:
+            proc = active_learner_proc[0]
+            if proc.returncode is None:
+                try:
+                    proc.terminate()
+                    await asyncio.wait_for(proc.wait(), timeout=2.0)
+                except Exception:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
         for t in (learner_task, watchdog_task):
             if t is not None and not t.done():
                 t.cancel()
@@ -659,24 +679,9 @@ async def _run_async_pipeline(args: argparse.Namespace) -> list[dict[str, Any]]:
             *[t for t in (learner_task, watchdog_task) if t is not None],
             return_exceptions=True,
         )
-        if active_learner_proc:
-            proc = active_learner_proc[0]
-            if proc.returncode is None:
-                try:
-                    proc.terminate()
-                    await asyncio.wait_for(proc.wait(), timeout=3.0)
-                except Exception:
-                    try:
-                        proc.kill()
-                    except Exception:
-                        pass
         if not server_task.done():
-            server.request_graceful_stop()
-            try:
-                await asyncio.wait_for(server_task, timeout=5.0)
-            except Exception:
-                server_task.cancel()
-                await asyncio.gather(server_task, return_exceptions=True)
+            server_task.cancel()
+            await asyncio.gather(server_task, return_exceptions=True)
         if workers_procs:
             print(f"[async_rl] Terminating {len(workers_procs)} Brotato worker(s)...", flush=True)
             start_collect._terminate_workers(workers_procs)
@@ -696,7 +701,11 @@ async def _run_async_pipeline(args: argparse.Namespace) -> list[dict[str, Any]]:
 
 
 def run_async_loop(args: argparse.Namespace) -> list[dict[str, Any]]:
-    return asyncio.run(_run_async_pipeline(args))
+    try:
+        return asyncio.run(_run_async_pipeline(args))
+    except KeyboardInterrupt:
+        print("\n[async_rl] Stopped by user (Ctrl+C).", flush=True)
+        return []
 
 
 def run_loop(args: argparse.Namespace) -> list[dict[str, Any]]:

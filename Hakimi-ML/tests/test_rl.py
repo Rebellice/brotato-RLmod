@@ -1641,6 +1641,51 @@ class TestAsyncPipelineAndEnsemble(unittest.TestCase):
             hist_disk = json.loads((out_dir / "rl_history.json").read_text(encoding="utf-8"))
             self.assertEqual(len(hist_disk), 2)
 
+    def test_5_spawn_train_subprocess_terminates_child_on_cancel(self):
+        class FakeStdout:
+            async def readline(self):
+                await asyncio.sleep(10.0)
+                return b""
+
+        class FakeProc:
+            def __init__(self):
+                self.stdout = FakeStdout()
+                self.returncode = None
+                self.terminated = False
+                self.killed = False
+
+            def terminate(self):
+                self.terminated = True
+                self.returncode = -15
+
+            def kill(self):
+                self.killed = True
+                self.returncode = -9
+
+            async def wait(self):
+                return self.returncode if self.returncode is not None else 0
+
+        fake_proc = FakeProc()
+        holder = []
+
+        async def _run():
+            async def _fake_exec(*_a, **_kw):
+                return fake_proc
+
+            with mock.patch("asyncio.create_subprocess_exec", side_effect=_fake_exec):
+                task = asyncio.create_task(
+                    rl_loop._spawn_train_subprocess(["--epochs", "1"], "gpu test", holder)
+                )
+                await asyncio.sleep(0.03)
+                self.assertEqual(holder, [fake_proc])
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+
+        asyncio.run(_run())
+        self.assertTrue(fake_proc.terminated)
+        self.assertEqual(holder, [])
+
 
 if __name__ == "__main__":
     unittest.main()
