@@ -524,6 +524,8 @@ func _ml_bridge_active() -> bool:
 
 func _ml_wait(sec: float) -> float:
 	var bridge = _ml_bridge()
+	if bridge != null and bridge.has_method("is_headless_render") and bool(bridge.is_headless_render()):
+		return max(0.06, sec * 0.25)
 	if bridge != null and bridge.has_method("is_speedup_active") and bool(bridge.is_speedup_active()):
 		var ts = max(float(Engine.time_scale), 1.0)
 		var scaled = sec * 0.5

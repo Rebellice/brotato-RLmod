@@ -11,6 +11,7 @@ import argparse
 import asyncio
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -42,9 +43,13 @@ def _write_cfg(path: Path, cfg: dict) -> None:
     path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
 
 
-def _ensure_mod_active(mod_id: str = "Hakimi-AutoCombat") -> None:
+def _ensure_mod_active(
+    mod_id: str = "Hakimi-AutoCombat",
+    brotato_dir: Path | None = None,
+) -> None:
     """Re-enable Hakimi-AutoCombat if ModLoader disabled it after a crash."""
-    prof = Path(os.environ.get("APPDATA", "")) / "Brotato" / "mod_user_profiles.json"
+    base = brotato_dir if brotato_dir is not None else Path(os.environ.get("APPDATA", "")) / "Brotato"
+    prof = base / "mod_user_profiles.json"
     if not prof.exists():
         return
     try:
@@ -55,9 +60,37 @@ def _ensure_mod_active(mod_id: str = "Hakimi-AutoCombat") -> None:
         if isinstance(entry, dict) and not entry.get("is_active", True):
             entry["is_active"] = True
             prof.write_text(json.dumps(data, indent="\t", ensure_ascii=False), encoding="utf-8")
-            print(f"[start_collect] Re-enabled {mod_id} in {prof.name}", flush=True)
+            print(f"[start_collect] Re-enabled {mod_id} in {prof}", flush=True)
     except Exception:
         pass
+
+
+def _prepare_worker_appdata(worker_idx: int, active_cfg: dict) -> Path:
+    """Create or update an isolated APPDATA/Brotato profile for ``worker_idx``."""
+    worker_root = ROOT / "worker_profiles" / f"w{int(worker_idx)}"
+    worker_brotato = worker_root / "Brotato"
+    worker_brotato.mkdir(parents=True, exist_ok=True)
+    src_brotato = Path(os.environ.get("APPDATA", "")) / "Brotato"
+
+    # Seed once so saves, unlocks, difficulty, and mod profiles carry over without locking Steam APPDATA.
+    if src_brotato.exists() and not (worker_brotato / "mod_user_profiles.json").exists():
+        skip_dirs = {"logs", "brotato_online_runs"}
+        for item in src_brotato.iterdir():
+            if item.name == "hakimi_ml.json" or item.name.endswith(".log"):
+                continue
+            dst = worker_brotato / item.name
+            if item.is_dir():
+                if item.name in skip_dirs:
+                    continue
+                if not dst.exists():
+                    shutil.copytree(item, dst, dirs_exist_ok=True)
+            elif item.is_file():
+                if not dst.exists():
+                    shutil.copy2(item, dst)
+
+    _ensure_mod_active("Hakimi-AutoCombat", brotato_dir=worker_brotato)
+    _write_cfg(worker_brotato / "hakimi_ml.json", active_cfg)
+    return worker_root
 
 
 def _launch_brotato_via_steam() -> None:
@@ -72,16 +105,29 @@ def _launch_brotato_exe(
     no_windowed: bool = False,
     mods_path: str | None = None,
     with_audio: bool = False,
+    headless_render: bool = False,
+    worker_index: int = 0,
+    worker_appdata: Path | None = None,
 ) -> subprocess.Popen:
     exe_path = Path(exe).resolve()
     cmd = [str(exe_path)]
     if not no_windowed:
         cmd.append("--windowed")
+        if headless_render:
+            pos_x = 10 + (int(worker_index) % 4) * 330
+            pos_y = 10 + (int(worker_index) // 4) * 210
+            cmd.extend(["--resolution", "320x180", "--position", f"{pos_x},{pos_y}"])
+    if headless_render:
+        cmd.append("--ml-headless=1")
     if not with_audio:
         cmd.extend(["--audio-driver", "Dummy"])
     if mods_path:
         cmd.append(f"--mods-path={Path(mods_path).resolve().as_posix()}")
-    return subprocess.Popen(cmd, cwd=str(exe_path.parent))
+    env = None
+    if worker_appdata is not None:
+        env = os.environ.copy()
+        env["APPDATA"] = str(Path(worker_appdata).resolve())
+    return subprocess.Popen(cmd, cwd=str(exe_path.parent), env=env)
 
 
 def _terminate_workers(workers_procs: list) -> None:
@@ -153,7 +199,7 @@ async def _watchdog_loop(
                     )
                     await asyncio.sleep(1.0)
                     if spawn_worker is not None and idx < len(workers_procs):
-                        workers_procs[idx] = spawn_worker()
+                        workers_procs[idx] = spawn_worker(idx)
         if watchdog_sec <= 0.0:
             continue
         last = float(getattr(server, "last_activity_ts", time.time()))
@@ -257,6 +303,18 @@ def build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Keep audio enabled when launching --exe (default uses --audio-driver Dummy)",
     )
+    parser.add_argument(
+        "--fast-headless",
+        dest="headless_render",
+        action="store_true",
+        help="Strip wave rendering (320x180 + VisualServer render loop toggle + uncap physics) for high throughput",
+    )
+    parser.add_argument(
+        "--isolate-profiles",
+        dest="isolate_profiles",
+        action="store_true",
+        help="Give each worker its own isolated APPDATA/Brotato profile under worker_profiles/",
+    )
     parser.add_argument("--no-autoloop", action="store_true")
     return parser
 
@@ -274,6 +332,10 @@ def main(argv: list[str] | None = None) -> None:
 
     from brotato_ml.server import HakimiMLServer
 
+    use_isolated = bool(args.exe) and (
+        bool(args.isolate_profiles) or bool(args.headless_render) or int(args.workers) >= 3
+    )
+
     orig_cfg = _read_cfg()
     active_cfg = dict(orig_cfg)
     active_cfg.update(
@@ -283,6 +345,7 @@ def main(argv: list[str] | None = None) -> None:
             "time_scale": args.time_scale,
             "autoloop": not args.no_autoloop,
             "collect_combat": bool(args.collect_combat),
+            "headless_render": bool(args.headless_render),
             "mode": args.mode,
             "prior_blend": args.prior_blend,
             "wean_alpha": float(args.wean_alpha),
@@ -290,11 +353,11 @@ def main(argv: list[str] | None = None) -> None:
         }
     )
     _write_cfg(RUNTIME_CFG, active_cfg)
-    if USER_CFG.parent.exists():
+    if (not use_isolated) and USER_CFG.parent.exists():
         _write_cfg(USER_CFG, active_cfg)
     print(
         f"[start_collect] Enabled ML runtime config (mode={args.mode}, time_scale={args.time_scale}, "
-        f"port={args.port})",
+        f"fast_headless={bool(args.headless_render)}, isolate_profiles={use_isolated}, port={args.port})",
         flush=True,
     )
 
@@ -323,11 +386,13 @@ def main(argv: list[str] | None = None) -> None:
         prior_blend=args.prior_blend,
         wean_alpha=float(args.wean_alpha),
         explore_weapons=bool(args.explore_weapons),
+        headless_render=bool(args.headless_render),
         data_dir=data_dir,
     )
 
     watchdog_sec = float(args.watchdog_sec) if (args.launch_steam or args.exe) else 0.0
     workers_procs: list = []
+    worker_appdatas: list[Path | None] = []
     spawn_worker = None
     restart_workers = None
     try:
@@ -336,29 +401,45 @@ def main(argv: list[str] | None = None) -> None:
             no_windowed = bool(args.no_windowed)
             mods_path = args.mods_path
             with_audio = bool(args.with_audio)
+            headless_render = bool(args.headless_render)
             num_workers = max(1, int(args.workers))
+            stagger_sec = 1.0 if use_isolated else 2.5
 
-            def spawn_worker():
-                _ensure_mod_active("Hakimi-AutoCombat")
-                return _launch_brotato_exe(exe, no_windowed, mods_path=mods_path, with_audio=with_audio)
+            def spawn_worker(worker_idx: int = 0):
+                w_appdata = None
+                if use_isolated:
+                    w_appdata = _prepare_worker_appdata(worker_idx, active_cfg)
+                else:
+                    _ensure_mod_active("Hakimi-AutoCombat")
+                if len(worker_appdatas) > worker_idx:
+                    worker_appdatas[worker_idx] = w_appdata
+                return _launch_brotato_exe(
+                    exe,
+                    no_windowed,
+                    mods_path=mods_path,
+                    with_audio=with_audio,
+                    headless_render=headless_render,
+                    worker_index=worker_idx,
+                    worker_appdata=w_appdata,
+                )
 
             def restart_workers():
                 _terminate_workers(workers_procs)
-                _ensure_mod_active("Hakimi-AutoCombat")
                 n = len(workers_procs)
                 for idx in range(n):
-                    workers_procs[idx] = spawn_worker()
+                    workers_procs[idx] = spawn_worker(idx)
                     if idx < n - 1:
-                        time.sleep(2.5)
+                        time.sleep(stagger_sec)
 
             print(
                 f"[start_collect] Launching {num_workers} Brotato worker(s) from {exe}...",
                 flush=True,
             )
+            worker_appdatas = [None] * num_workers
             for idx in range(num_workers):
-                workers_procs.append(spawn_worker())
+                workers_procs.append(spawn_worker(idx))
                 if idx < num_workers - 1:
-                    time.sleep(2.5)
+                    time.sleep(stagger_sec)
         asyncio.run(
             _serve(
                 server,
@@ -382,6 +463,11 @@ def main(argv: list[str] | None = None) -> None:
         _write_cfg(RUNTIME_CFG, orig_cfg)
         if USER_CFG.exists():
             USER_CFG.unlink()
+        for w_appdata in worker_appdatas:
+            if w_appdata is not None:
+                w_cfg = Path(w_appdata) / "Brotato" / "hakimi_ml.json"
+                if w_cfg.exists():
+                    w_cfg.unlink()
         print("[start_collect] Restored runtime_config.json enabled=false and removed user://hakimi_ml.json", flush=True)
 
 

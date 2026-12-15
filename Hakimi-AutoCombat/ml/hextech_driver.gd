@@ -8,7 +8,9 @@ const OnlineCompat = preload("res://mods-unpacked/Hakimi-AutoCombat/online_compa
 const StateSerializer = preload("res://mods-unpacked/Hakimi-AutoCombat/ml/state_serializer.gd")
 
 const POLL_INTERVAL_MS = 60
+const FAST_POLL_INTERVAL_MS = 20
 const ACTION_PAUSE_MS = 100
+const FAST_ACTION_PAUSE_MS = 25
 
 var _last_poll_ms: int = 0
 var _pause_until_ms: int = 0
@@ -19,18 +21,28 @@ func _ready() -> void:
 	pause_mode = Node.PAUSE_MODE_PROCESS
 
 
+func _is_headless_render(bridge = null) -> bool:
+	var b = bridge if bridge != null else get_node_or_null("/root/HakimiMLBridge")
+	return b != null and _truthy_call(b, "is_headless_render")
+
+
+func _pause_after_action(now: int, bridge = null) -> void:
+	_pause_until_ms = now + (FAST_ACTION_PAUSE_MS if _is_headless_render(bridge) else ACTION_PAUSE_MS)
+
+
 func _process(_delta: float) -> void:
 	var now = OS.get_ticks_msec()
 	if now < _pause_until_ms:
 		return
-	if now - _last_poll_ms < POLL_INTERVAL_MS:
+	var bridge = get_node_or_null("/root/HakimiMLBridge")
+	var poll_ms = FAST_POLL_INTERVAL_MS if _is_headless_render(bridge) else POLL_INTERVAL_MS
+	if now - _last_poll_ms < poll_ms:
 		return
 	_last_poll_ms = now
 	if OnlineCompat.is_online(self):
 		return
 	if not _is_active():
 		return
-	var bridge = get_node_or_null("/root/HakimiMLBridge")
 	var selections = _find_selection_nodes()
 	if not selections.empty():
 		_last_selection_seen_ms = now
@@ -312,7 +324,7 @@ func _handle_selection(node, bridge, now: int) -> bool:
 					print("BOTLOG ML hextech_action=reroll idx=%d id=%s rerolls=%d" % [
 						target_idx, _augment_id(card.augment), rerolls_left])
 					node._on_card_single_reroll(card)
-					_pause_until_ms = now + ACTION_PAUSE_MS
+					_pause_after_action(now, bridge)
 					return true
 
 	if action != "pick":
@@ -330,7 +342,7 @@ func _handle_selection(node, bridge, now: int) -> bool:
 		if best_card != null and is_instance_valid(best_card):
 			if ("augment" in best_card) and best_card.augment != null and node.has_method("_on_card_selected"):
 				node._on_card_selected(best_card.augment)
-				_pause_until_ms = now + ACTION_PAUSE_MS
+				_pause_after_action(now, bridge)
 				return true
 		return false
 
@@ -351,7 +363,7 @@ func _handle_selection(node, bridge, now: int) -> bool:
 			print("BOTLOG ML hextech_action=pick idx=%d id=%s rerolls=%d" % [
 				target_idx, _augment_id(pick_card.augment), rerolls_left])
 			node._on_card_selected(pick_card.augment)
-			_pause_until_ms = now + ACTION_PAUSE_MS
+			_pause_after_action(now, bridge)
 			return true
 	return false
 
@@ -401,19 +413,19 @@ func _handle_choice_window(w, now: int) -> void:
 	if chosen_idx >= 0:
 		if w.has_method("pick"):
 			w.pick(chosen_idx)
-			_pause_until_ms = now + ACTION_PAUSE_MS
+			_pause_after_action(now)
 		return
 	# No valid pick: skip/cancel so the run never stalls.
 	if w.has_method("skip") and ("skip_button" in w) and w.skip_button != null:
 		w.skip()
-		_pause_until_ms = now + ACTION_PAUSE_MS
+		_pause_after_action(now)
 		return
 	if w.has_method("cancel") and ("cancel_enabled" in w) and bool(w.cancel_enabled):
 		w.cancel()
-		_pause_until_ms = now + ACTION_PAUSE_MS
+		_pause_after_action(now)
 		return
 	if w.has_signal("skipped"):
 		w.emit_signal("skipped")
 		if w.has_method("queue_free"):
 			w.queue_free()
-		_pause_until_ms = now + ACTION_PAUSE_MS
+		_pause_after_action(now)

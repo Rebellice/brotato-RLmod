@@ -64,6 +64,7 @@ class HakimiMLServer:
         prior_blend: float = 0.20,
         wean_alpha: float = 0.0,
         explore_weapons: bool = False,
+        headless_render: bool = False,
         data_dir: str | Path | None = None,
         catalog: HextechCatalog | None = None,
         policy: CollectorPolicy | None = None,
@@ -90,6 +91,7 @@ class HakimiMLServer:
         self.prior_blend = float(prior_blend)
         self.wean_alpha = float(wean_alpha)
         self.explore_weapons = bool(explore_weapons)
+        self.headless_render = bool(headless_render)
         self._waves_seen = 0
         self._runs_completed = 0
         self._run_wins = 0
@@ -384,6 +386,7 @@ class HakimiMLServer:
             "time_scale": self.time_scale,
             "autoloop": self.autoloop,
             "collect_combat": self.collect_combat,
+            "headless_render": self.headless_render,
             "target_chars": list(self.target_chars or self.policy.target_chars),
             "target_danger": self.target_danger,
         }

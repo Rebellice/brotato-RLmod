@@ -87,6 +87,7 @@ def _collect_argv(
     no_windowed: bool,
     mods_path: str | None,
     with_audio: bool,
+    headless_render: bool,
     watchdog_sec: float,
     launch_steam: bool,
 ) -> list[str]:
@@ -122,6 +123,8 @@ def _collect_argv(
             argv.extend(["--mods-path", str(mods_path)])
         if with_audio:
             argv.append("--with-audio")
+    if headless_render:
+        argv.append("--fast-headless")
     if launch_steam:
         argv.append("--launch-steam")
     if watchdog_sec > 0.0:
@@ -201,6 +204,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-windowed", dest="no_windowed", action="store_true")
     parser.add_argument("--mods-path", dest="mods_path", default=None)
     parser.add_argument("--with-audio", dest="with_audio", action="store_true")
+    parser.add_argument("--fast-headless", dest="headless_render", action="store_true")
     parser.add_argument("--watchdog-sec", dest="watchdog_sec", type=float, default=0.0)
     parser.add_argument("--launch-steam", dest="launch_steam", action="store_true")
     return parser
@@ -288,6 +292,7 @@ def run_loop(args: argparse.Namespace) -> list[dict[str, Any]]:
             no_windowed=bool(args.no_windowed),
             mods_path=args.mods_path,
             with_audio=bool(args.with_audio),
+            headless_render=bool(args.headless_render),
             watchdog_sec=float(args.watchdog_sec),
             launch_steam=bool(args.launch_steam),
         )
@@ -332,6 +337,7 @@ def run_loop(args: argparse.Namespace) -> list[dict[str, Any]]:
             no_windowed=bool(args.no_windowed),
             mods_path=args.mods_path,
             with_audio=bool(args.with_audio),
+            headless_render=bool(args.headless_render),
             watchdog_sec=float(args.watchdog_sec),
             launch_steam=bool(args.launch_steam),
         )

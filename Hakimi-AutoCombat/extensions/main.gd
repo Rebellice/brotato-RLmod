@@ -27,6 +27,16 @@ func _ready():
 	var ml_bridge = get_node_or_null("/root/HakimiMLBridge")
 	if ml_bridge != null and ml_bridge.has_method("on_wave_start"):
 		ml_bridge.on_wave_start(self)
+	if ml_bridge != null and ml_bridge.has_method("is_headless_render") and ml_bridge.is_headless_render():
+		if is_instance_valid(canvas_layer):
+			canvas_layer.visible = false
+			canvas_layer.set_process(false)
+		if is_instance_valid(coop_focus_hud):
+			coop_focus_hud.visible = false
+			coop_focus_hud.set_process(false)
+		var ftm = get_node_or_null("FloatingTextManager")
+		if ftm != null:
+			ftm.visible = false
 
 
 # Wave over (timer ran out or everyone died): base sets the run states first, so the

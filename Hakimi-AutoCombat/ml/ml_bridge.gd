@@ -40,6 +40,12 @@ var _sim_ticks_ms: float = 0.0
 var _phys_ticks: int = 0
 var _vsync_saved: bool = false
 var _saved_vsync_enabled: bool = true
+var _headless_render: bool = false
+var _render_loop_off: bool = false
+var _window_shrunk: bool = false
+var _vs_render_loop_api: int = -1
+var _jitter_saved: bool = false
+var _saved_jitter_fix: float = 0.5
 
 var _run_id: String = ""
 var _run_active: bool = false
@@ -83,8 +89,14 @@ func _ready() -> void:
 
 
 func _exit_tree() -> void:
+	if _render_loop_off and _vs_render_loop_api == 1:
+		VisualServer.set_render_loop_enabled(true)
+		_render_loop_off = false
 	Engine.time_scale = 1.0
 	Engine.iterations_per_second = 60
+	if _jitter_saved:
+		Engine.physics_jitter_fix = _saved_jitter_fix
+		_jitter_saved = false
 	if _vsync_saved:
 		OS.vsync_enabled = _saved_vsync_enabled
 		_vsync_saved = false
@@ -210,6 +222,10 @@ func _apply_config_values(cfg: Dictionary) -> void:
 		_autoloop = _truthy(cfg["ml_autoloop"])
 	if cfg.has("collect_combat"):
 		_collect_combat = _truthy(cfg["collect_combat"])
+	if cfg.has("headless_render"):
+		_headless_render = _truthy(cfg["headless_render"])
+	elif cfg.has("fast_headless"):
+		_headless_render = _truthy(cfg["fast_headless"])
 	if cfg.has("target_chars") and cfg["target_chars"] is Array:
 		_target_chars = cfg["target_chars"]
 	if cfg.has("target_danger"):
@@ -235,9 +251,11 @@ func _load_startup_config() -> void:
 			_port = p
 	if args.has("ml-speed") or args.has("ml_speed"):
 		var sv = args.get("ml-speed", args.get("ml_speed"))
-		_target_speed = clamp(_to_float(sv, _target_speed), 1.0, 12.0)
+		_target_speed = clamp(_to_float(sv, _target_speed), 1.0, 20.0)
 	if args.has("ml-autoloop") or args.has("ml_autoloop"):
 		_autoloop = _truthy(args.get("ml-autoloop", args.get("ml_autoloop")))
+	if args.has("ml-headless") or args.has("ml_headless"):
+		_headless_render = _truthy(args.get("ml-headless", args.get("ml_headless")))
 
 
 func _detect_hextech_installed() -> bool:
@@ -267,6 +285,10 @@ func is_speedup_active() -> bool:
 	return enabled and _target_speed > 1.01
 
 
+func is_headless_render() -> bool:
+	return enabled and _headless_render
+
+
 func sim_ticks_msec() -> int:
 	if is_speedup_active():
 		return int(_sim_ticks_ms)
@@ -286,16 +308,43 @@ func _sim_now_sec() -> float:
 
 var _in_wave: bool = false
 
+func _apply_render_state() -> void:
+	if not enabled or not _headless_render:
+		if _render_loop_off and _vs_render_loop_api == 1:
+			VisualServer.set_render_loop_enabled(true)
+			_render_loop_off = false
+		return
+	if not _window_shrunk:
+		OS.window_size = Vector2(320, 180)
+		OS.vsync_enabled = false
+		Engine.target_fps = 0
+		OS.low_processor_usage_mode = false
+		_window_shrunk = true
+	if _vs_render_loop_api == -1:
+		_vs_render_loop_api = 1 if VisualServer.has_method("set_render_loop_enabled") else 0
+		print("BOTLOG ML headless_render vs_render_loop_api=%d" % _vs_render_loop_api)
+	if _vs_render_loop_api == 1 and not _render_loop_off:
+		VisualServer.set_render_loop_enabled(false)
+		_render_loop_off = true
+
+
 func _apply_speed() -> void:
 	if not enabled:
 		return
 	if _target_speed > 1.0 and _in_wave:
-		var ts = clamp(_target_speed, 1.0, 12.0)
-		var target_ips = int(clamp(round(60.0 * ts), 60, 240))
+		var ts = clamp(_target_speed, 1.0, 20.0)
+		var target_ips = int(clamp(round(60.0 * ts), 60, 1200))
 		if not is_equal_approx(Engine.time_scale, ts):
 			Engine.time_scale = ts
 		if Engine.iterations_per_second != target_ips:
 			Engine.iterations_per_second = target_ips
+		if not _jitter_saved:
+			_saved_jitter_fix = Engine.physics_jitter_fix
+			_jitter_saved = true
+		if Engine.physics_jitter_fix != 0.0:
+			Engine.physics_jitter_fix = 0.0
+		Engine.target_fps = 0
+		OS.low_processor_usage_mode = false
 		if not _vsync_saved:
 			_saved_vsync_enabled = OS.vsync_enabled
 			_vsync_saved = true
@@ -306,9 +355,17 @@ func _apply_speed() -> void:
 			Engine.time_scale = 1.0
 		if Engine.iterations_per_second != 60:
 			Engine.iterations_per_second = 60
-		if _vsync_saved:
+		if _jitter_saved:
+			Engine.physics_jitter_fix = _saved_jitter_fix
+			_jitter_saved = false
+		if _headless_render:
+			Engine.target_fps = 0
+			if OS.vsync_enabled:
+				OS.vsync_enabled = false
+		elif _vsync_saved:
 			OS.vsync_enabled = _saved_vsync_enabled
 			_vsync_saved = false
+	_apply_render_state()
 
 
 # ---------------------------------------------------------------------------
@@ -525,11 +582,13 @@ func _apply_server_config(cfg: Dictionary) -> void:
 	if cfg.has("mode"):
 		_mode = str(cfg["mode"])
 	if cfg.has("time_scale"):
-		_target_speed = clamp(_to_float(cfg["time_scale"], _target_speed), 1.0, 12.0)
+		_target_speed = clamp(_to_float(cfg["time_scale"], _target_speed), 1.0, 20.0)
 	if cfg.has("autoloop"):
 		_autoloop = _truthy(cfg["autoloop"])
 	if cfg.has("collect_combat"):
 		_collect_combat = _truthy(cfg["collect_combat"])
+	if cfg.has("headless_render"):
+		_headless_render = _truthy(cfg["headless_render"])
 	if cfg.has("target_chars") and cfg["target_chars"] is Array:
 		_target_chars = cfg["target_chars"]
 	if cfg.has("target_danger"):
@@ -1197,9 +1256,12 @@ func _autoloop_tick(now: int) -> void:
 		_autoloop_scene_since_ms = now
 		print("BOTLOG ML scene_enter name=%s file=%s" % [str(scene.name), str(scene.filename) if ("filename" in scene) else ""])
 		return
-	if now - _autoloop_scene_since_ms < 1200:
+	var settle_ms = 250 if _headless_render else 1200
+	var cooldown_ms = 350 if _headless_render else 2000
+	var post_end_ms = 400 if _headless_render else 1400
+	if now - _autoloop_scene_since_ms < settle_ms:
 		return
-	if now - _autoloop_last_action_ms < 2000:
+	if now - _autoloop_last_action_ms < cooldown_ms:
 		return
 	var fname = str(scene.filename).to_lower() if ("filename" in scene) else ""
 	var sname = str(scene.name).to_lower()
@@ -1232,7 +1294,7 @@ func _autoloop_tick(now: int) -> void:
 			or fname.find("main_menu") >= 0 or sname.find("mainmenu") >= 0:
 		_post_run_end_ms = 0
 	if tree_root != null and (
-		(_post_run_end_ms > 0 and now - _post_run_end_ms >= 1400) \
+		(_post_run_end_ms > 0 and now - _post_run_end_ms >= post_end_ms) \
 		or _find_visible_node_by_name(tree_root, "retry_wavecontainer") != null \
 		or _find_visible_node_by_name(tree_root, "killedbycontainer") != null
 	):
