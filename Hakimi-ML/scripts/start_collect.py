@@ -1,0 +1,356 @@
+"""One-click safe launcher for Hakimi-ML data collection / neural eval / benchmarking.
+
+Temporarily enables ``runtime_config.json`` and ``%APPDATA%/Brotato/hakimi_ml.json``
+while the server is running, and restores/cleans up on exit so normal Steam play
+is untouched.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+RUNTIME_CFG = ROOT / "runtime_config.json"
+USER_CFG = Path(os.environ.get("APPDATA", "")) / "Brotato" / "hakimi_ml.json"
+STEAM_LAUNCH_URL = "steam://rungameid/1942280"
+
+
+def _read_cfg() -> dict:
+    if RUNTIME_CFG.exists():
+        return json.loads(RUNTIME_CFG.read_text(encoding="utf-8-sig"))
+    return {
+        "enabled": False,
+        "port": 18765,
+        "time_scale": 4.0,
+        "autoloop": True,
+        "collect_combat": False,
+        "mode": "collect",
+        "target_chars": ["character_well_rounded", "character_brawler", "character_mage"],
+        "target_danger": 5,
+    }
+
+
+def _write_cfg(path: Path, cfg: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+
+
+def _launch_brotato_via_steam() -> None:
+    if sys.platform == "win32":
+        subprocess.Popen(["cmd", "/c", "start", "", STEAM_LAUNCH_URL])
+    else:  # pragma: no cover - non-Windows dev environment
+        subprocess.Popen(["xdg-open", STEAM_LAUNCH_URL])
+
+
+def _launch_brotato_exe(
+    exe: str,
+    no_windowed: bool = False,
+    mods_path: str | None = None,
+    with_audio: bool = False,
+) -> subprocess.Popen:
+    exe_path = Path(exe).resolve()
+    cmd = [str(exe_path)]
+    if not no_windowed:
+        cmd.append("--windowed")
+    if not with_audio:
+        cmd.extend(["--audio-driver", "Dummy"])
+    if mods_path:
+        cmd.append(f"--mods-path={Path(mods_path).resolve().as_posix()}")
+    return subprocess.Popen(cmd, cwd=str(exe_path.parent))
+
+
+def _terminate_workers(workers_procs: list) -> None:
+    if not workers_procs:
+        return
+    for proc in list(workers_procs):
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+    deadline = time.time() + 5.0
+    for proc in list(workers_procs):
+        if proc is None:
+            continue
+        remaining = max(0.0, deadline - time.time())
+        try:
+            proc.wait(timeout=remaining)
+        except Exception:
+            if proc.poll() is None:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+
+
+def _kill_brotato() -> None:
+    if sys.platform == "win32":
+        subprocess.run(
+            ["taskkill", "/F", "/IM", "Brotato.exe"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+    else:  # pragma: no cover - non-Windows dev environment
+        subprocess.run(
+            ["pkill", "-f", "Brotato.exe"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+
+
+async def _watchdog_loop(
+    server,
+    watchdog_sec: float,
+    workers_procs: list | None = None,
+    spawn_worker=None,
+    restart_workers=None,
+) -> None:
+    interval = min(5.0, max(0.5, (watchdog_sec / 2.0) if watchdog_sec > 0.0 else 0.5))
+    while True:
+        await asyncio.sleep(interval)
+        if workers_procs is not None:
+            for idx, proc in enumerate(list(workers_procs)):
+                if proc is not None and proc.poll() is not None:
+                    print(
+                        f"[watchdog] worker {idx} exited unexpectedly (code={proc.poll()}); "
+                        "respawning in 1.0s",
+                        flush=True,
+                    )
+                    await asyncio.sleep(1.0)
+                    if spawn_worker is not None and idx < len(workers_procs):
+                        workers_procs[idx] = spawn_worker()
+        if watchdog_sec <= 0.0:
+            continue
+        last = float(getattr(server, "last_activity_ts", time.time()))
+        idle = time.time() - last
+        if idle > watchdog_sec:
+            print(
+                f"[watchdog] no client activity for {idle:.1f}s (limit {watchdog_sec:.1f}s); "
+                "restarting Brotato",
+                flush=True,
+            )
+            if restart_workers is not None:
+                restart_workers()
+            else:
+                _kill_brotato()
+                _launch_brotato_via_steam()
+            # Reset the clock so the game has a full watchdog window to reconnect.
+            server.last_activity_ts = time.time()
+
+
+async def _serve(
+    server,
+    watchdog_sec: float,
+    workers_procs: list | None = None,
+    spawn_worker=None,
+    restart_workers=None,
+) -> None:
+    task = None
+    if watchdog_sec > 0.0 or workers_procs is not None:
+        task = asyncio.create_task(
+            _watchdog_loop(
+                server,
+                watchdog_sec,
+                workers_procs=workers_procs,
+                spawn_worker=spawn_worker,
+                restart_workers=restart_workers,
+            )
+        )
+    try:
+        await server.serve_forever()
+    finally:
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Start Hakimi-ML collection server safely")
+    parser.add_argument("--port", type=int, default=18765)
+    parser.add_argument("--time-scale", type=float, default=4.0)
+    parser.add_argument("--danger", type=int, default=5)
+    parser.add_argument("--epsilon", type=float, default=0.15)
+    parser.add_argument("--temperature", type=float, default=1.0)
+    parser.add_argument(
+        "--mode",
+        default="collect",
+        choices=["collect", "eval", "neural_collect"],
+        help="Server mode: collect (Phase 0 prior) or neural_collect/eval (Phase 1 net)",
+    )
+    parser.add_argument("--checkpoint", default=None, help="Path to joint_value_best.pt")
+    parser.add_argument("--prior-blend", dest="prior_blend", type=float, default=0.20)
+    parser.add_argument("--data-dir", dest="data_dir", default="data")
+    parser.add_argument("--max-runs", dest="max_runs", type=int, default=0, help="Stop after N runs (0=unlimited)")
+    parser.add_argument("--max-waves", type=int, default=0, help="Stop after N completed waves (0=unlimited)")
+    parser.add_argument(
+        "--watchdog-sec",
+        dest="watchdog_sec",
+        type=float,
+        default=0.0,
+        help="Restart Brotato if no client activity for this many seconds (requires --launch-steam)",
+    )
+    parser.add_argument("--collect-combat", action="store_true")
+    parser.add_argument("--launch-steam", action="store_true", help="Launch Brotato via steam://rungameid/1942280")
+    parser.add_argument(
+        "--exe",
+        default=None,
+        help="Path to Brotato.exe; when provided, launch directly instead of via Steam",
+    )
+    parser.add_argument(
+        "--no-windowed",
+        dest="no_windowed",
+        action="store_true",
+        help="Do not pass --windowed when launching --exe",
+    )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=1,
+        help="Number of concurrent Brotato worker processes when --exe is used (capped at 1 for Steam launch)",
+    )
+    parser.add_argument(
+        "--mods-path",
+        dest="mods_path",
+        default=None,
+        help="Optional --mods-path passed to Brotato.exe (defaults to <exe_dir>/mods if present)",
+    )
+    parser.add_argument(
+        "--with-audio",
+        dest="with_audio",
+        action="store_true",
+        help="Keep audio enabled when launching --exe (default uses --audio-driver Dummy)",
+    )
+    parser.add_argument("--no-autoloop", action="store_true")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> None:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(line_buffering=True)
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(line_buffering=True)
+
+    args = build_arg_parser().parse_args(argv)
+
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+
+    from brotato_ml.server import HakimiMLServer
+
+    orig_cfg = _read_cfg()
+    active_cfg = dict(orig_cfg)
+    active_cfg.update(
+        {
+            "enabled": True,
+            "port": args.port,
+            "time_scale": args.time_scale,
+            "autoloop": not args.no_autoloop,
+            "collect_combat": bool(args.collect_combat),
+            "mode": args.mode,
+            "prior_blend": args.prior_blend,
+            "target_danger": args.danger,
+        }
+    )
+    _write_cfg(RUNTIME_CFG, active_cfg)
+    if USER_CFG.parent.exists():
+        _write_cfg(USER_CFG, active_cfg)
+    print(
+        f"[start_collect] Enabled ML runtime config (mode={args.mode}, time_scale={args.time_scale}, "
+        f"port={args.port})",
+        flush=True,
+    )
+
+    if args.launch_steam and not args.exe:
+        print("[start_collect] Launching Brotato via Steam...", flush=True)
+        _launch_brotato_via_steam()
+
+    data_dir = Path(args.data_dir)
+    if not data_dir.is_absolute():
+        data_dir = (ROOT / data_dir).resolve()
+
+    server = HakimiMLServer(
+        host="127.0.0.1",
+        port=args.port,
+        mode=args.mode,
+        time_scale=args.time_scale,
+        target_chars=["character_well_rounded", "character_brawler", "character_mage"],
+        target_danger=args.danger,
+        epsilon=args.epsilon,
+        temperature=args.temperature,
+        collect_combat=args.collect_combat,
+        autoloop=not args.no_autoloop,
+        max_waves=args.max_waves,
+        max_runs=args.max_runs,
+        checkpoint=args.checkpoint,
+        prior_blend=args.prior_blend,
+        data_dir=data_dir,
+    )
+
+    watchdog_sec = float(args.watchdog_sec) if (args.launch_steam or args.exe) else 0.0
+    workers_procs: list = []
+    spawn_worker = None
+    restart_workers = None
+    try:
+        if args.exe:
+            exe = str(args.exe)
+            no_windowed = bool(args.no_windowed)
+            mods_path = args.mods_path
+            with_audio = bool(args.with_audio)
+            num_workers = max(1, int(args.workers))
+
+            def spawn_worker():
+                return _launch_brotato_exe(exe, no_windowed, mods_path=mods_path, with_audio=with_audio)
+
+            def restart_workers():
+                _terminate_workers(workers_procs)
+                n = len(workers_procs)
+                for idx in range(n):
+                    workers_procs[idx] = spawn_worker()
+                    if idx < n - 1:
+                        time.sleep(2.5)
+
+            print(
+                f"[start_collect] Launching {num_workers} Brotato worker(s) from {exe}...",
+                flush=True,
+            )
+            for idx in range(num_workers):
+                workers_procs.append(spawn_worker())
+                if idx < num_workers - 1:
+                    time.sleep(2.5)
+        asyncio.run(
+            _serve(
+                server,
+                watchdog_sec,
+                workers_procs=workers_procs if args.exe else None,
+                spawn_worker=spawn_worker,
+                restart_workers=restart_workers,
+            )
+        )
+    except KeyboardInterrupt:
+        print("\n[start_collect] Stopping...", flush=True)
+    finally:
+        if workers_procs:
+            print(
+                f"[start_collect] Terminating {len(workers_procs)} Brotato worker(s)...",
+                flush=True,
+            )
+            _terminate_workers(workers_procs)
+            workers_procs.clear()
+        orig_cfg["enabled"] = False
+        _write_cfg(RUNTIME_CFG, orig_cfg)
+        if USER_CFG.exists():
+            USER_CFG.unlink()
+        print("[start_collect] Restored runtime_config.json enabled=false and removed user://hakimi_ml.json", flush=True)
+
+
+if __name__ == "__main__":
+    main()

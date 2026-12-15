@@ -1,0 +1,104 @@
+{
+	"name": "AutoCombat",
+	"namespace": "Hakimi",
+	"version_number": "4.0.0",
+	"description": "哈基米自动战斗 v4.0：完整保留 Pasha 自动战斗/自动商店/自动升级/全角色流派与 Boss 机制，融合海克斯主动闪避、两段折线 MPC 躲弹、A* 坑洞绕行、毒液精确椭圆碰撞与武器冷却拉扯，全面兼容 BrotatoOnline 联机与中文 ModOptions 设置面板。",
+	"website_url": "",
+	"dependencies": [],
+	"optional_dependencies": ["dami-ModOptions"],
+	"extra": {
+		"godot": {
+			"incompatibilities": [],
+			"authors": ["Hakimi", "Pasha"],
+			"compatible_mod_loader_version": ["6.0.0"],
+			"compatible_game_version": ["1.1.15.4", "1.2.0.2"],
+			"config_schema": {
+				"type": "object",
+				"properties": {
+					"ENABLE_AUTOBATTLER": {
+						"type": "boolean",
+						"default": true,
+						"title": "启用自动战斗（总开关）",
+						"description": "开启后由哈基米 AI 自动控制走位、躲弹幕/毒液/冲锋与捡材料（联机时仅接管你自己的角色，且手动按键随时覆盖）。"
+					},
+					"ENABLE_AUTOSHOP": {
+						"type": "boolean",
+						"default": false,
+						"title": "自动商店与升级",
+						"description": "波次结束后自动根据当前角色构筑攻略购买装备、刷新商店、锁装、禁用垃圾装并自动选择升级与宝箱（联机仅操作自己的界面）。"
+					},
+					"ENABLE_HEXTECH_DASH": {
+						"type": "boolean",
+						"default": true,
+						"title": "海克斯主动闪避（越坑/穿弹）",
+						"description": "装有海克斯机动模组时，高危弹幕或包围场景下自动挑选 360° 最安全落点（严禁落入坑洞）主动触发 Dash 保命。"
+					},
+					"ENABLE_MPC_2STEP": {
+						"type": "boolean",
+						"default": true,
+						"title": "两段折线躲弹（MPC）",
+						"description": "遭遇多方向交叉弹幕或冲锋封路时，额外推演“先走一段再转弯”的 L/S 型折线走位，比单步直线更灵活。"
+					},
+					"ENABLE_ASTAR_HOLES": {
+						"type": "boolean",
+						"default": true,
+						"title": "A* 坑洞绕行寻路",
+						"description": "检测到地面不可通行的坑洞时，通过全局 8 方向 A* 寻路绕行捡取对岸材料与道具，避免卡在坑洞边缘。"
+					},
+					"ENABLE_AUTO_TREES": {
+						"type": "boolean",
+						"default": true,
+						"title": "全角色主动砍树",
+						"description": "安全空闲时主动靠近砍伐地图上的树木获取宝箱与材料（自动避让隐士等需要保留树木的角色及危险包围）。"
+					},
+					"AVOID_FRUIT_FULL_HP": {
+						"type": "boolean",
+						"default": true,
+						"title": "满血避开回血果实",
+						"description": "满血时不主动拾取普通回血果实并柔和绕开，将其留在地面留待残血救命（不影响农夫/德鲁伊/大厨等特殊收益角色）。"
+					},
+					"EVOLUTION_PICKUPS": {
+						"type": "string",
+						"enum": ["Avoid", "Ignore", "Mutation path", "Mecha path", "Auto path"],
+						"default": "Avoid",
+						"title": "进化果实策略",
+						"description": "原始恐惧 DLC 专属：控制 AI 对进化/机甲果实的态度。全部避开=绕着走不误食；忽略=既不追也不躲；异变/机甲路线=只吃本路线果实并避开另一方；自动选择=先吃到哪边就走哪边。"
+					},
+					"EVOLUTION_SEEK": {
+						"type": "number",
+						"default": 15,
+						"minimum": 0,
+						"maximum": 40,
+						"multipleOf": 1,
+						"title": "进化果实吸引强度",
+						"description": "仅在异变/机甲/自动路线生效：控制 AI 主动去吃对应进化果实的积极度（0=不主动追；12=相当于满收益回血果实；数值越大绕路越积极）。"
+					},
+					"GUARD_DINO_EGG": {
+						"type": "boolean",
+						"default": true,
+						"title": "守护恐龙蛋",
+						"description": "原始恐惧 DLC 恐龙蛋道具：当敌人靠近袭击恐龙蛋时，AI 会优先守护在蛋附近清理威胁。"
+					},
+					"ENABLE_AI_MARKER": {
+						"type": "boolean",
+						"default": true,
+						"title": "显示 AI 托管图标",
+						"description": "在当前被 AI 托管的角色头顶显示状态图标（联机时不会显示在远端队友头上）。"
+					},
+					"ENABLE_SMOOTHING": {
+						"type": "boolean",
+						"default": true,
+						"title": "镜头平滑跟随",
+						"description": "AI 高速闪躲转向时启用镜头平滑，减少画面急剧抖动。"
+					},
+					"ENABLE_AI_VISUALS": {
+						"type": "boolean",
+						"default": false,
+						"title": "显示 AI 调试辅助线",
+						"description": "在战斗画面中实时绘制攻击范围、坑洞/毒液精准轮廓、A* 绕行路线、两段 MPC 折线及海克斯闪避落点。"
+					}
+				}
+			}
+		}
+	}
+}

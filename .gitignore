@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+*.tmp
+*.bak
+*.log
+*.zip
+_task_*.md
+.pytest_cache/
+
+# Large training datasets & binary checkpoints (keep catalog & summaries tracked)
+Hakimi-ML/data/episodes/
+Hakimi-ML/data/episodes_d5/
+Hakimi-ML/data/episodes_smoke/
+Hakimi-ML/data_eval_*/
+Hakimi-ML/checkpoints/*.pt

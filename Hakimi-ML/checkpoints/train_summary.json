@@ -1,0 +1,712 @@
+{
+  "episodes_dir": "data\\episodes",
+  "out_dir": "checkpoints",
+  "checkpoint_path": "checkpoints\\joint_value_best.pt",
+  "device": "cuda",
+  "epochs": 60,
+  "batch_size": 128,
+  "lr": 0.0003,
+  "weight_decay": 0.0001,
+  "d_model": 128,
+  "seed": 42,
+  "num_train_samples": 779,
+  "num_val_samples": 213,
+  "num_train_runs": 20,
+  "num_val_runs": 4,
+  "best_epoch": 1,
+  "best_val_loss": 2.4345343896480793,
+  "best_val_metrics": {
+    "next_survive_acc": 0.7464114832535885,
+    "dmg_mae": 12.835063733552632,
+    "gold_mae": 107.52973142194976,
+    "rem_waves_mae": 2.292096348435666
+  },
+  "history": [
+    {
+      "epoch": 1,
+      "train_loss": 2.974827843085792,
+      "val_loss": 2.4345343896480793,
+      "val_metrics": {
+        "next_survive_acc": 0.7464114832535885,
+        "dmg_mae": 12.835063733552632,
+        "gold_mae": 107.52973142194976,
+        "rem_waves_mae": 2.292096348435666
+      }
+    },
+    {
+      "epoch": 2,
+      "train_loss": 1.7259098430653133,
+      "val_loss": 2.5215030432866774,
+      "val_metrics": {
+        "next_survive_acc": 0.7464114832535885,
+        "dmg_mae": 12.804464969908793,
+        "gold_mae": 103.45918529455741,
+        "rem_waves_mae": 2.314854509953602
+      }
+    },
+    {
+      "epoch": 3,
+      "train_loss": 1.4619984672678603,
+      "val_loss": 2.5509370235210294,
+      "val_metrics": {
+        "next_survive_acc": 0.7081339712918661,
+        "dmg_mae": 12.682996247944079,
+        "gold_mae": 101.37367299641149,
+        "rem_waves_mae": 2.6945916834011885
+      }
+    },
+    {
+      "epoch": 4,
+      "train_loss": 1.3315415533118438,
+      "val_loss": 2.6825683060946037,
+      "val_metrics": {
+        "next_survive_acc": 0.7320574162679426,
+        "dmg_mae": 12.589013204620215,
+        "gold_mae": 99.83537679425838,
+        "rem_waves_mae": 2.6214720676762395
+      }
+    },
+    {
+      "epoch": 5,
+      "train_loss": 1.1719682795092445,
+      "val_loss": 2.956676033181204,
+      "val_metrics": {
+        "next_survive_acc": 0.722488038277512,
+        "dmg_mae": 12.128662109375,
+        "gold_mae": 98.75147418884569,
+        "rem_waves_mae": 2.1727637349160065
+      }
+    },
+    {
+      "epoch": 6,
+      "train_loss": 1.0705920493036547,
+      "val_loss": 3.5740189373213362,
+      "val_metrics": {
+        "next_survive_acc": 0.7129186602870813,
+        "dmg_mae": 11.785865893204246,
+        "gold_mae": 97.94341077302632,
+        "rem_waves_mae": 2.315485421480707
+      }
+    },
+    {
+      "epoch": 7,
+      "train_loss": 0.995399905414116,
+      "val_loss": 3.6327377507384395,
+      "val_metrics": {
+        "next_survive_acc": 0.7081339712918661,
+        "dmg_mae": 11.661623430023923,
+        "gold_mae": 96.99965890400718,
+        "rem_waves_mae": 2.114052069578932
+      }
+    },
+    {
+      "epoch": 8,
+      "train_loss": 0.9279764189034586,
+      "val_loss": 4.251978343641254,
+      "val_metrics": {
+        "next_survive_acc": 0.69377990430622,
+        "dmg_mae": 11.465082634008672,
+        "gold_mae": 96.76830704246412,
+        "rem_waves_mae": 2.1728011296948355
+      }
+    },
+    {
+      "epoch": 9,
+      "train_loss": 0.9805454718898289,
+      "val_loss": 3.592746096597591,
+      "val_metrics": {
+        "next_survive_acc": 0.7320574162679426,
+        "dmg_mae": 11.42096618944378,
+        "gold_mae": 95.66238505532297,
+        "rem_waves_mae": 2.2087027679586635
+      }
+    },
+    {
+      "epoch": 10,
+      "train_loss": 0.8411435074769487,
+      "val_loss": 3.661579340276584,
+      "val_metrics": {
+        "next_survive_acc": 0.6794258373205742,
+        "dmg_mae": 11.473944121000299,
+        "gold_mae": 94.84214731608851,
+        "rem_waves_mae": 2.1170337659092575
+      }
+    },
+    {
+      "epoch": 11,
+      "train_loss": 0.7738959081518788,
+      "val_loss": 4.448835386356837,
+      "val_metrics": {
+        "next_survive_acc": 0.7320574162679426,
+        "dmg_mae": 11.270211689780202,
+        "gold_mae": 94.82717647278709,
+        "rem_waves_mae": 2.2089866674002345
+      }
+    },
+    {
+      "epoch": 12,
+      "train_loss": 0.6797327649455628,
+      "val_loss": 4.247645731822986,
+      "val_metrics": {
+        "next_survive_acc": 0.7607655502392344,
+        "dmg_mae": 11.245601964339114,
+        "gold_mae": 93.55053594123804,
+        "rem_waves_mae": 2.0969177389368765
+      }
+    },
+    {
+      "epoch": 13,
+      "train_loss": 0.6556739796034332,
+      "val_loss": 4.954055580174979,
+      "val_metrics": {
+        "next_survive_acc": 0.7320574162679426,
+        "dmg_mae": 11.008202365710975,
+        "gold_mae": 93.56155147278709,
+        "rem_waves_mae": 2.248194376627604
+      }
+    },
+    {
+      "epoch": 14,
+      "train_loss": 0.604771097067538,
+      "val_loss": 4.877567685266056,
+      "val_metrics": {
+        "next_survive_acc": 0.7320574162679426,
+        "dmg_mae": 11.058039469011662,
+        "gold_mae": 92.26254111842105,
+        "rem_waves_mae": 2.2654947630116635
+      }
+    },
+    {
+      "epoch": 15,
+      "train_loss": 0.6228808349761179,
+      "val_loss": 5.02823950986907,
+      "val_metrics": {
+        "next_survive_acc": 0.7177033492822966,
+        "dmg_mae": 10.994896993682715,
+        "gold_mae": 91.55907034988039,
+        "rem_waves_mae": 2.1480801721134095
+      }
+    },
+    {
+      "epoch": 16,
+      "train_loss": 0.559266973215135,
+      "val_loss": 5.0874860879960755,
+      "val_metrics": {
+        "next_survive_acc": 0.7320574162679426,
+        "dmg_mae": 10.895647404866926,
+        "gold_mae": 91.06830330442584,
+        "rem_waves_mae": 2.227039032698797
+      }
+    },
+    {
+      "epoch": 17,
+      "train_loss": 0.5058719000476621,
+      "val_loss": 5.102404119822901,
+      "val_metrics": {
+        "next_survive_acc": 0.7464114832535885,
+        "dmg_mae": 10.982012442994916,
+        "gold_mae": 90.0963806444378,
+        "rem_waves_mae": 2.115400788929541
+      }
+    },
+    {
+      "epoch": 18,
+      "train_loss": 0.4546680466507457,
+      "val_loss": 5.400498681225128,
+      "val_metrics": {
+        "next_survive_acc": 0.7320574162679426,
+        "dmg_mae": 10.863258179295006,
+        "gold_mae": 89.44292950059808,
+        "rem_waves_mae": 2.075711747290383
+      }
+    },
+    {
+      "epoch": 19,
+      "train_loss": 0.4386838923981927,
+      "val_loss": 5.463369620238112,
+      "val_metrics": {
+        "next_survive_acc": 0.7464114832535885,
+        "dmg_mae": 10.97623688182192,
+        "gold_mae": 88.89006896680623,
+        "rem_waves_mae": 2.1394660484063235
+      }
+    },
+    {
+      "epoch": 20,
+      "train_loss": 0.3905388785189015,
+      "val_loss": 5.324382271565182,
+      "val_metrics": {
+        "next_survive_acc": 0.7368421052631579,
+        "dmg_mae": 10.82135739851226,
+        "gold_mae": 87.52992299641149,
+        "rem_waves_mae": 2.1081552998001025
+      }
+    },
+    {
+      "epoch": 21,
+      "train_loss": 0.3739045944844345,
+      "val_loss": 5.666904234550368,
+      "val_metrics": {
+        "next_survive_acc": 0.7320574162679426,
+        "dmg_mae": 10.8383391895933,
+        "gold_mae": 87.01640998803828,
+        "rem_waves_mae": 2.176693625293427
+      }
+    },
+    {
+      "epoch": 22,
+      "train_loss": 0.3238307607571794,
+      "val_loss": 5.768731166499322,
+      "val_metrics": {
+        "next_survive_acc": 0.7320574162679426,
+        "dmg_mae": 10.770341060948715,
+        "gold_mae": 86.37602328797847,
+        "rem_waves_mae": 1.946032313673709
+      }
+    },
+    {
+      "epoch": 23,
+      "train_loss": 0.3007872484920879,
+      "val_loss": 6.1309270321483345,
+      "val_metrics": {
+        "next_survive_acc": 0.7320574162679426,
+        "dmg_mae": 10.69254518353768,
+        "gold_mae": 86.03813266297847,
+        "rem_waves_mae": 1.9585001054504108
+      }
+    },
+    {
+      "epoch": 24,
+      "train_loss": 0.2737508688184202,
+      "val_loss": 6.30764368890037,
+      "val_metrics": {
+        "next_survive_acc": 0.7320574162679426,
+        "dmg_mae": 10.798490533418063,
+        "gold_mae": 85.23277932491028,
+        "rem_waves_mae": 2.096737069143376
+      }
+    },
+    {
+      "epoch": 25,
+      "train_loss": 0.2824941073210769,
+      "val_loss": 6.717246404835875,
+      "val_metrics": {
+        "next_survive_acc": 0.7320574162679426,
+        "dmg_mae": 10.668273049678529,
+        "gold_mae": 85.03864197069377,
+        "rem_waves_mae": 2.0640876304375735
+      }
+    },
+    {
+      "epoch": 26,
+      "train_loss": 0.4022100493598811,
+      "val_loss": 6.2374511862025015,
+      "val_metrics": {
+        "next_survive_acc": 0.7320574162679426,
+        "dmg_mae": 10.858260013270035,
+        "gold_mae": 83.45257831190192,
+        "rem_waves_mae": 1.913562255286275
+      }
+    },
+    {
+      "epoch": 27,
+      "train_loss": 0.261287295198563,
+      "val_loss": 6.166141402553505,
+      "val_metrics": {
+        "next_survive_acc": 0.7320574162679426,
+        "dmg_mae": 11.036775871897428,
+        "gold_mae": 82.70452676435407,
+        "rem_waves_mae": 1.9152990350141212
+      }
+    },
+    {
+      "epoch": 28,
+      "train_loss": 0.2518846620644164,
+      "val_loss": 6.4607191802190505,
+      "val_metrics": {
+        "next_survive_acc": 0.7320574162679426,
+        "dmg_mae": 10.64868923351525,
+        "gold_mae": 82.62498130980862,
+        "rem_waves_mae": 2.005202673970254
+      }
+    },
+    {
+      "epoch": 29,
+      "train_loss": 0.22440443709205754,
+      "val_loss": 6.675916147903657,
+      "val_metrics": {
+        "next_survive_acc": 0.7320574162679426,
+        "dmg_mae": 10.671289763382177,
+        "gold_mae": 82.27506821919856,
+        "rem_waves_mae": 2.118924064815324
+      }
+    },
+    {
+      "epoch": 30,
+      "train_loss": 0.209492512783741,
+      "val_loss": 6.537134318284585,
+      "val_metrics": {
+        "next_survive_acc": 0.7320574162679426,
+        "dmg_mae": 10.707860919277064,
+        "gold_mae": 81.12317069751795,
+        "rem_waves_mae": 2.0729465395072255
+      }
+    },
+    {
+      "epoch": 31,
+      "train_loss": 0.19705142937744077,
+      "val_loss": 6.77794400515131,
+      "val_metrics": {
+        "next_survive_acc": 0.7320574162679426,
+        "dmg_mae": 10.528785523045006,
+        "gold_mae": 80.92355711722487,
+        "rem_waves_mae": 1.9943839776124193
+      }
+    },
+    {
+      "epoch": 32,
+      "train_loss": 0.1947744679045463,
+      "val_loss": 6.546806595135183,
+      "val_metrics": {
+        "next_survive_acc": 0.7320574162679426,
+        "dmg_mae": 11.053278434789922,
+        "gold_mae": 79.65675463516746,
+        "rem_waves_mae": 2.0462143589073505
+      }
+    },
+    {
+      "epoch": 33,
+      "train_loss": 0.24577842834519176,
+      "val_loss": 7.171648629954164,
+      "val_metrics": {
+        "next_survive_acc": 0.7320574162679426,
+        "dmg_mae": 10.3026946583433,
+        "gold_mae": 79.75188070050838,
+        "rem_waves_mae": 2.209032013942378
+      }
+    },
+    {
+      "epoch": 34,
+      "train_loss": 0.2512073341532298,
+      "val_loss": 6.3733399216557896,
+      "val_metrics": {
+        "next_survive_acc": 0.7368421052631579,
+        "dmg_mae": 10.81022797360945,
+        "gold_mae": 77.1704498729067,
+        "rem_waves_mae": 2.111203332462221
+      }
+    },
+    {
+      "epoch": 35,
+      "train_loss": 0.23076136871235056,
+      "val_loss": 6.596468576243226,
+      "val_metrics": {
+        "next_survive_acc": 0.7320574162679426,
+        "dmg_mae": 10.551491477272727,
+        "gold_mae": 77.74298884195574,
+        "rem_waves_mae": 1.940171649198577
+      }
+    },
+    {
+      "epoch": 36,
+      "train_loss": 0.244426302583135,
+      "val_loss": 6.458573354801661,
+      "val_metrics": {
+        "next_survive_acc": 0.7464114832535885,
+        "dmg_mae": 10.558113353674491,
+        "gold_mae": 76.69078012858851,
+        "rem_waves_mae": 2.2462752794435885
+      }
+    },
+    {
+      "epoch": 37,
+      "train_loss": 0.17807111522811675,
+      "val_loss": 6.852745485977388,
+      "val_metrics": {
+        "next_survive_acc": 0.7320574162679426,
+        "dmg_mae": 10.388619600870962,
+        "gold_mae": 76.61683472263756,
+        "rem_waves_mae": 2.1420346828693515
+      }
+    },
+    {
+      "epoch": 38,
+      "train_loss": 0.16578225456704224,
+      "val_loss": 6.785314282341183,
+      "val_metrics": {
+        "next_survive_acc": 0.7464114832535885,
+        "dmg_mae": 10.617395720413427,
+        "gold_mae": 76.63726310182416,
+        "rem_waves_mae": 2.2879155118700485
+      }
+    },
+    {
+      "epoch": 39,
+      "train_loss": 0.1604413530945931,
+      "val_loss": 7.1951187205426566,
+      "val_metrics": {
+        "next_survive_acc": 0.7320574162679426,
+        "dmg_mae": 10.216629247345994,
+        "gold_mae": 76.36111318779905,
+        "rem_waves_mae": 2.3371659399757925
+      }
+    },
+    {
+      "epoch": 40,
+      "train_loss": 0.15550610403959497,
+      "val_loss": 6.834101193387744,
+      "val_metrics": {
+        "next_survive_acc": 0.7320574162679426,
+        "dmg_mae": 10.820086757532147,
+        "gold_mae": 75.08732991925838,
+        "rem_waves_mae": 2.077556484741784
+      }
+    },
+    {
+      "epoch": 41,
+      "train_loss": 0.15129714184685758,
+      "val_loss": 6.991467395298917,
+      "val_metrics": {
+        "next_survive_acc": 0.7320574162679426,
+        "dmg_mae": 10.450891522129186,
+        "gold_mae": 73.90641353917464,
+        "rem_waves_mae": 2.1427693971445865
+      }
+    },
+    {
+      "epoch": 42,
+      "train_loss": 0.14693654645162615,
+      "val_loss": 7.0980910180320205,
+      "val_metrics": {
+        "next_survive_acc": 0.7464114832535885,
+        "dmg_mae": 10.587397671202153,
+        "gold_mae": 74.45859655352871,
+        "rem_waves_mae": 2.0817763637488995
+      }
+    },
+    {
+      "epoch": 43,
+      "train_loss": 0.15073855720527365,
+      "val_loss": 7.456335412504528,
+      "val_metrics": {
+        "next_survive_acc": 0.7320574162679426,
+        "dmg_mae": 10.471561997701107,
+        "gold_mae": 74.4055514540969,
+        "rem_waves_mae": 2.1395778745552745
+      }
+    },
+    {
+      "epoch": 44,
+      "train_loss": 0.11967210556752263,
+      "val_loss": 7.558460123662098,
+      "val_metrics": {
+        "next_survive_acc": 0.7320574162679426,
+        "dmg_mae": 10.379355398661783,
+        "gold_mae": 73.83004775343899,
+        "rem_waves_mae": 2.268422373023951
+      }
+    },
+    {
+      "epoch": 45,
+      "train_loss": 0.1252101777989384,
+      "val_loss": 7.053485601720675,
+      "val_metrics": {
+        "next_survive_acc": 0.7320574162679426,
+        "dmg_mae": 10.73590146297473,
+        "gold_mae": 72.47355104291267,
+        "rem_waves_mae": 2.1412800533670775
+      }
+    },
+    {
+      "epoch": 46,
+      "train_loss": 0.10882447386430684,
+      "val_loss": 7.364053273984524,
+      "val_metrics": {
+        "next_survive_acc": 0.7320574162679426,
+        "dmg_mae": 10.433887828480113,
+        "gold_mae": 72.08227889503588,
+        "rem_waves_mae": 1.9519729256070275
+      }
+    },
+    {
+      "epoch": 47,
+      "train_loss": 0.10222965454029945,
+      "val_loss": 7.0600978197626105,
+      "val_metrics": {
+        "next_survive_acc": 0.7320574162679426,
+        "dmg_mae": 10.446665202601675,
+        "gold_mae": 71.21457741477273,
+        "rem_waves_mae": 2.259884686537192
+      }
+    },
+    {
+      "epoch": 48,
+      "train_loss": 0.09720454486481492,
+      "val_loss": 7.040241331001963,
+      "val_metrics": {
+        "next_survive_acc": 0.7320574162679426,
+        "dmg_mae": 10.661148290314744,
+        "gold_mae": 69.94543865879187,
+        "rem_waves_mae": 2.0519602600957305
+      }
+    },
+    {
+      "epoch": 49,
+      "train_loss": 0.09783787488344392,
+      "val_loss": 7.3220533227696665,
+      "val_metrics": {
+        "next_survive_acc": 0.7320574162679426,
+        "dmg_mae": 10.666913630289324,
+        "gold_mae": 69.84761419706938,
+        "rem_waves_mae": 2.205697861075961
+      }
+    },
+    {
+      "epoch": 50,
+      "train_loss": 0.08843530532790393,
+      "val_loss": 7.211626500590866,
+      "val_metrics": {
+        "next_survive_acc": 0.7320574162679426,
+        "dmg_mae": 10.606604179126794,
+        "gold_mae": 69.55796762858851,
+        "rem_waves_mae": 2.2574835405663145
+      }
+    },
+    {
+      "epoch": 51,
+      "train_loss": 0.09211199893227591,
+      "val_loss": 7.296030411697889,
+      "val_metrics": {
+        "next_survive_acc": 0.7320574162679426,
+        "dmg_mae": 10.551939749831789,
+        "gold_mae": 69.54953134345095,
+        "rem_waves_mae": 2.240265752228213
+      }
+    },
+    {
+      "epoch": 52,
+      "train_loss": 0.08594261398192242,
+      "val_loss": 7.047364736386868,
+      "val_metrics": {
+        "next_survive_acc": 0.7320574162679426,
+        "dmg_mae": 10.562567167875299,
+        "gold_mae": 69.33914286782297,
+        "rem_waves_mae": 2.208389425501577
+      }
+    },
+    {
+      "epoch": 53,
+      "train_loss": 0.0766437335157425,
+      "val_loss": 7.320565138624308,
+      "val_metrics": {
+        "next_survive_acc": 0.7320574162679426,
+        "dmg_mae": 10.409714110159989,
+        "gold_mae": 69.33326013008373,
+        "rem_waves_mae": 2.225394307167877
+      }
+    },
+    {
+      "epoch": 54,
+      "train_loss": 0.07422042660061294,
+      "val_loss": 7.222655833606988,
+      "val_metrics": {
+        "next_survive_acc": 0.7320574162679426,
+        "dmg_mae": 10.579652923145932,
+        "gold_mae": 68.5885074013158,
+        "rem_waves_mae": 2.2706694267165495
+      }
+    },
+    {
+      "epoch": 55,
+      "train_loss": 0.07395465048424546,
+      "val_loss": 7.097790995673954,
+      "val_metrics": {
+        "next_survive_acc": 0.7320574162679426,
+        "dmg_mae": 10.632330059434809,
+        "gold_mae": 67.55995579769737,
+        "rem_waves_mae": 2.154087765116087
+      }
+    },
+    {
+      "epoch": 56,
+      "train_loss": 0.0776677357561322,
+      "val_loss": 7.2202445688382,
+      "val_metrics": {
+        "next_survive_acc": 0.7320574162679426,
+        "dmg_mae": 10.542244505083731,
+        "gold_mae": 68.20005980861244,
+        "rem_waves_mae": 2.3355978665777215
+      }
+    },
+    {
+      "epoch": 57,
+      "train_loss": 0.06931706101888258,
+      "val_loss": 7.248248028643254,
+      "val_metrics": {
+        "next_survive_acc": 0.7320574162679426,
+        "dmg_mae": 10.577736594460227,
+        "gold_mae": 68.15361701928828,
+        "rem_waves_mae": 2.174933133550653
+      }
+    },
+    {
+      "epoch": 58,
+      "train_loss": 0.06627952953052153,
+      "val_loss": 7.182740645789204,
+      "val_metrics": {
+        "next_survive_acc": 0.7320574162679426,
+        "dmg_mae": 10.399993458433014,
+        "gold_mae": 67.58262816798744,
+        "rem_waves_mae": 2.2227227296068075
+      }
+    },
+    {
+      "epoch": 59,
+      "train_loss": 0.06643259996818486,
+      "val_loss": 7.194479154309197,
+      "val_metrics": {
+        "next_survive_acc": 0.7320574162679426,
+        "dmg_mae": 10.608739533492823,
+        "gold_mae": 67.038757616253,
+        "rem_waves_mae": 2.182756379176753
+      }
+    },
+    {
+      "epoch": 60,
+      "train_loss": 0.06617416722630659,
+      "val_loss": 7.296125604513105,
+      "val_metrics": {
+        "next_survive_acc": 0.7320574162679426,
+        "dmg_mae": 10.479486930883672,
+        "gold_mae": 66.71881191125897,
+        "rem_waves_mae": 2.1294817140964275
+      }
+    }
+  ],
+  "dataset_stats": {
+    "character_well_rounded": {
+      "runs": 8,
+      "wins": 0,
+      "avg_final_wave": 6.25,
+      "max_final_wave": 10,
+      "total_waves": 50,
+      "unique_hextech_seen": 12
+    },
+    "character_brawler": {
+      "runs": 9,
+      "wins": 0,
+      "avg_final_wave": 6.666666666666667,
+      "max_final_wave": 8,
+      "total_waves": 60,
+      "unique_hextech_seen": 14
+    },
+    "character_mage": {
+      "runs": 7,
+      "wins": 0,
+      "avg_final_wave": 4.571428571428571,
+      "max_final_wave": 6,
+      "total_waves": 32,
+      "unique_hextech_seen": 8
+    }
+  }
+}
