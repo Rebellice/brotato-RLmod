@@ -7,6 +7,7 @@ import json
 import math
 import random
 import statistics
+import zlib
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -737,6 +738,53 @@ def split_rl_transitions_by_run(
     return train, val
 
 
+def split_rl_transitions_by_run_kfold(
+    samples: Sequence[Mapping[str, Any]],
+    fold_idx: int,
+    num_folds: int,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Deterministically partition transitions by ``crc32(run_id) % num_folds``."""
+    items = list(samples)
+    if not items:
+        return [], []
+
+    def _run_id(item: Mapping[str, Any]) -> str:
+        if item.get("run_id") is not None:
+            return str(item["run_id"])
+        meta = item.get("meta")
+        if isinstance(meta, Mapping) and meta.get("run_id") is not None:
+            return str(meta["run_id"])
+        return "unknown"
+
+    run_ids: list[str] = []
+    seen: set[str] = set()
+    for item in items:
+        rid = _run_id(item)
+        if rid not in seen:
+            seen.add(rid)
+            run_ids.append(rid)
+    if len(run_ids) <= 1:
+        return items, items
+
+    k = max(2, int(num_folds))
+    f = int(fold_idx) % k
+    val_ids = {
+        rid
+        for rid in run_ids
+        if (zlib.crc32(rid.encode("utf-8")) & 0xFFFFFFFF) % k == f
+    }
+    if not val_ids or len(val_ids) >= len(run_ids):
+        sorted_ids = sorted(run_ids)
+        val_ids = {sorted_ids[f % len(sorted_ids)]}
+    train = [item for item in items if _run_id(item) not in val_ids]
+    val = [item for item in items if _run_id(item) in val_ids]
+    if not train:
+        train = val
+    if not val:
+        val = train
+    return train, val
+
+
 def _feature_tensors(features: Mapping[str, Any]) -> dict[str, torch.Tensor]:
     out: dict[str, torch.Tensor] = {}
     for name in FEATURE_KEYS:
@@ -867,4 +915,5 @@ __all__ = [
     "extract_meta_feats",
     "load_rl_transitions",
     "split_rl_transitions_by_run",
+    "split_rl_transitions_by_run_kfold",
 ]

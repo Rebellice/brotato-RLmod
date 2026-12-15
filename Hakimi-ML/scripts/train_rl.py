@@ -33,6 +33,7 @@ from brotato_ml.rl_dataset import (
     collate_rl_batch,
     load_rl_transitions,
     split_rl_transitions_by_run,
+    split_rl_transitions_by_run_kfold,
 )
 
 
@@ -50,6 +51,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--epochs", type=int, default=50)
     parser.add_argument("--batch-size", dest="batch_size", type=int, default=128)
     parser.add_argument("--lr", type=float, default=5e-4)
+    parser.add_argument(
+        "--warmstart-lr-scale",
+        dest="warmstart_lr_scale",
+        type=float,
+        default=0.35,
+        help="LR multiplier applied when warm-starting from a compatible checkpoint",
+    )
     parser.add_argument("--weight-decay", dest="weight_decay", type=float, default=1e-2)
     parser.add_argument("--tau", type=float, default=0.70)
     parser.add_argument("--gamma", type=float, default=WAVE_REWARD_GAMMA)
@@ -304,9 +312,14 @@ def _train_single_member(
     _seed_everything(member_seed)
     t_member0 = time.perf_counter()
 
-    train_samples, val_samples = split_rl_transitions_by_run(
-        samples, val_frac=0.15, seed=member_seed
-    )
+    if ensemble_size > 1:
+        train_samples, val_samples = split_rl_transitions_by_run_kfold(
+            samples, fold_idx=member_idx, num_folds=ensemble_size
+        )
+    else:
+        train_samples, val_samples = split_rl_transitions_by_run(
+            samples, val_frac=0.15, seed=member_seed
+        )
     if not train_samples:
         train_samples = list(samples)
     if not val_samples:
@@ -346,8 +359,22 @@ def _train_single_member(
 
     model = BuildRLNet(**model_kwargs).to(device)
     loaded = _load_init_state(init_ckpt, model, model_kwargs, member_idx)
-    if loaded and ensemble_size == 1:
-        print(f"[train_rl] warm-started from {getattr(args, 'init_checkpoint', '')}", flush=True)
+    base_lr = float(args.lr)
+    lr_scale = max(0.05, min(1.0, float(getattr(args, "warmstart_lr_scale", 0.35))))
+    effective_lr = base_lr * lr_scale if loaded else base_lr
+    if loaded:
+        if ensemble_size > 1:
+            print(
+                f"[train_rl] member {member_idx + 1}/{ensemble_size} warm-started "
+                f"(effective_lr={effective_lr:.2e}, fixed_fold={member_idx}/{ensemble_size})",
+                flush=True,
+            )
+        else:
+            print(
+                f"[train_rl] warm-started from {getattr(args, 'init_checkpoint', '')} "
+                f"(effective_lr={effective_lr:.2e})",
+                flush=True,
+            )
 
     target_model = BuildRLNet(**model_kwargs).to(device)
     target_model.load_state_dict(model.state_dict())
@@ -357,12 +384,12 @@ def _train_single_member(
 
     optimizer = torch.optim.AdamW(
         model.parameters(),
-        lr=float(args.lr),
+        lr=effective_lr,
         weight_decay=float(args.weight_decay),
     )
     epochs = max(1, int(args.epochs))
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
-        optimizer, T_max=max(1, epochs), eta_min=float(args.lr) * 0.05
+        optimizer, T_max=max(1, epochs), eta_min=effective_lr * 0.05
     )
 
     history: list[dict[str, Any]] = []
@@ -537,6 +564,7 @@ def _train_single_member(
         "num_train_samples": len(train_samples),
         "num_val_samples": len(val_samples),
         "elapsed_sec": elapsed_sec,
+        "effective_lr": float(effective_lr),
     }
 
 
@@ -682,6 +710,8 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
         "epochs": len(history),
         "batch_size": batch_size,
         "lr": float(args.lr),
+        "effective_lr": _safe_float(rep_member.get("effective_lr", float(args.lr))),
+        "warmstart_lr_scale": float(getattr(args, "warmstart_lr_scale", 0.35)),
         "weight_decay": float(args.weight_decay),
         "tau": float(args.tau),
         "gamma": float(args.gamma),

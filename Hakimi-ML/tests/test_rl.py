@@ -34,6 +34,7 @@ from brotato_ml.rl_dataset import (
     extract_meta_feats,
     load_rl_transitions,
     split_rl_transitions_by_run,
+    split_rl_transitions_by_run_kfold,
 )
 from brotato_ml.server import HakimiMLServer
 from scripts import rl_loop, train_rl
@@ -1685,6 +1686,71 @@ class TestAsyncPipelineAndEnsemble(unittest.TestCase):
         asyncio.run(_run())
         self.assertTrue(fake_proc.terminated)
         self.assertEqual(holder, [])
+
+    def test_6_deterministic_kfold_no_leakage_and_warmstart_lr_scale(self):
+        runs_20 = [{"run_id": f"run-{i}", "step": j} for i in range(20) for j in range(2)]
+        fold_vals: list[set[str]] = []
+        for m in range(5):
+            tr, va = split_rl_transitions_by_run_kfold(runs_20, fold_idx=m, num_folds=5)
+            tr_ids = {s["run_id"] for s in tr}
+            va_ids = {s["run_id"] for s in va}
+            self.assertEqual(tr_ids & va_ids, set())
+            self.assertEqual(tr_ids | va_ids, {f"run-{i}" for i in range(20)})
+            fold_vals.append(va_ids)
+
+        # Each of the 20 runs sits in the validation fold of exactly 1 ensemble member.
+        all_val = set().union(*fold_vals)
+        self.assertEqual(all_val, {f"run-{i}" for i in range(20)})
+        for i in range(20):
+            rid = f"run-{i}"
+            self.assertEqual(sum(1 for vs in fold_vals if rid in vs), 1)
+
+        # Adding 5 new runs and shuffling input order never moves old runs across folds.
+        runs_25 = list(runs_20) + [{"run_id": f"run-{i}", "step": 0} for i in range(20, 25)]
+        random.Random(7).shuffle(runs_25)
+        old_set = {f"run-{i}" for i in range(20)}
+        for m in range(5):
+            _, va2 = split_rl_transitions_by_run_kfold(runs_25, fold_idx=m, num_folds=5)
+            va2_old = {s["run_id"] for s in va2} & old_set
+            self.assertEqual(va2_old, fold_vals[m])
+
+        # Fresh ensemble uses base lr; warm-started ensemble scales lr by warmstart_lr_scale.
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "ckpt"
+            base_args = [
+                "--episodes-dirs",
+                str(_STATE["episodes_dir"]),
+                "--out-dir",
+                str(out_dir),
+                "--target-danger",
+                "6",
+                "--epochs",
+                "1",
+                "--d-model",
+                "32",
+                "--n-layers",
+                "1",
+                "--n-heads",
+                "4",
+                "--ensemble-size",
+                "2",
+                "--lr",
+                "2e-4",
+                "--warmstart-lr-scale",
+                "0.35",
+                "--batch-size",
+                "16",
+                "--device",
+                "cpu",
+                "--no-gpu-resident",
+            ]
+            s1 = train_rl.run_training(train_rl.build_arg_parser().parse_args(base_args))
+            self.assertAlmostEqual(s1["effective_lr"], 2e-4, places=8)
+
+            warm_args = base_args + ["--init-checkpoint", s1["checkpoint_path"]]
+            s2 = train_rl.run_training(train_rl.build_arg_parser().parse_args(warm_args))
+            self.assertAlmostEqual(s2["effective_lr"], 2e-4 * 0.35, places=8)
+            self.assertTrue(math.isfinite(float(s2["best_val_loss"])))
 
 
 if __name__ == "__main__":
