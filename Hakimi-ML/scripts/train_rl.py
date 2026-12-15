@@ -54,6 +54,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--dropout", type=float, default=0.20)
     parser.add_argument("--d-model", dest="d_model", type=int, default=64)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--patience", type=int, default=8)
     parser.add_argument("--device", default="auto")
     return parser
 
@@ -232,6 +233,8 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
     best_path = out_dir / "rl_agent_best.pt"
     latest_path = out_dir / "rl_agent_latest.pt"
     ema = 0.995
+    patience = max(0, int(getattr(args, "patience", 8)))
+    no_improve = 0
 
     for epoch in range(1, epochs + 1):
         model.train()
@@ -334,6 +337,16 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
             best_epoch = epoch
             best_metrics = dict(val_metrics)
             torch.save(checkpoint_payload, best_path)
+            no_improve = 0
+        else:
+            no_improve += 1
+            if patience > 0 and no_improve >= patience:
+                print(
+                    f"[train_rl] early stopping at epoch {epoch} "
+                    f"(best_epoch={best_epoch}, best_val_loss={best_val_loss:.4f})",
+                    flush=True,
+                )
+                break
 
     summary = {
         "episodes_dirs": [str(d) for d in episodes_dirs],
@@ -341,7 +354,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
         "checkpoint_path": str(best_path),
         "latest_checkpoint_path": str(latest_path),
         "device": str(device),
-        "epochs": epochs,
+        "epochs": len(history),
         "batch_size": batch_size,
         "lr": float(args.lr),
         "weight_decay": float(args.weight_decay),

@@ -192,6 +192,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--dropout", type=float, default=0.20)
     parser.add_argument("--d-model", dest="d_model", type=int, default=64)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--patience", type=int, default=6)
     parser.add_argument("--device", default="auto")
     parser.add_argument("--temp-start", dest="temp_start", type=float, default=0.80)
     parser.add_argument("--temp-end", dest="temp_end", type=float, default=0.15)
@@ -242,6 +243,8 @@ def _train_once(
         str(int(args.d_model)),
         "--seed",
         str(int(args.seed)),
+        "--patience",
+        str(int(getattr(args, "patience", 6))),
         "--device",
         str(args.device),
     ]
@@ -329,7 +332,7 @@ def run_loop(args: argparse.Namespace) -> list[dict[str, Any]]:
             max_runs=int(args.runs_per_round),
             temperature=temp,
             epsilon=eps,
-            checkpoint=str(latest_ckpt if latest_ckpt.exists() else best_ckpt),
+            checkpoint=str(best_ckpt if best_ckpt.exists() else latest_ckpt),
             wean_alpha=0.0,
             explore_weapons=False,
             exe=args.exe,
@@ -341,7 +344,7 @@ def run_loop(args: argparse.Namespace) -> list[dict[str, Any]]:
             watchdog_sec=float(args.watchdog_sec),
             launch_steam=bool(args.launch_steam),
         )
-        init_ckpt = str(latest_ckpt if latest_ckpt.exists() else best_ckpt)
+        init_ckpt = str(best_ckpt if best_ckpt.exists() else latest_ckpt)
         summary = _train_once(
             args, replay_dir, out_dir, int(args.round_epochs), init_ckpt
         )

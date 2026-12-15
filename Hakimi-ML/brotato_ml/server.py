@@ -65,6 +65,9 @@ class HakimiMLServer:
         wean_alpha: float = 0.0,
         explore_weapons: bool = False,
         headless_render: bool = False,
+        drain_active: bool = False,
+        drain_timeout_sec: float = 120.0,
+        drain_min_wave: int = 3,
         data_dir: str | Path | None = None,
         catalog: HextechCatalog | None = None,
         policy: CollectorPolicy | None = None,
@@ -92,11 +95,17 @@ class HakimiMLServer:
         self.wean_alpha = float(wean_alpha)
         self.explore_weapons = bool(explore_weapons)
         self.headless_render = bool(headless_render)
+        self.drain_active = bool(drain_active)
+        self.drain_timeout_sec = max(1.0, float(drain_timeout_sec))
+        self.drain_min_wave = max(1, int(drain_min_wave))
         self._waves_seen = 0
         self._runs_completed = 0
         self._run_wins = 0
         self._final_wave_sum = 0.0
         self._stop_event: asyncio.Event | None = None
+        self._draining = False
+        self._drain_run_ids: set[str] = set()
+        self._drain_timer: Any = None
         self.last_activity_ts = time.time()
 
         self.data_dir = Path(data_dir) if data_dir is not None else PROJECT_ROOT / "data"
@@ -200,6 +209,12 @@ class HakimiMLServer:
         return self.port
 
     async def stop(self) -> None:
+        if self._drain_timer is not None:
+            try:
+                self._drain_timer.cancel()
+            except Exception:
+                pass
+            self._drain_timer = None
         server = self._server
         self._server = None
         if server is not None:
@@ -304,6 +319,11 @@ class HakimiMLServer:
         finally:
             self._writers.discard(writer)
             self._conn_activity.pop(conn_id, None)
+            if self._draining and conn_state.get("run_id"):
+                rid = str(conn_state["run_id"])
+                if rid in self._drain_run_ids:
+                    self._drain_run_ids.discard(rid)
+                    self._check_drain_complete()
             try:
                 writer.close()
                 await writer.wait_closed()
@@ -499,6 +519,12 @@ class HakimiMLServer:
         return {"type": "ack", "req_id": msg.get("req_id"), "run_id": run_id}
 
     def _schedule_stop(self) -> None:
+        if self._drain_timer is not None:
+            try:
+                self._drain_timer.cancel()
+            except Exception:
+                pass
+            self._drain_timer = None
         event = self._stop_event
         if event is None or event.is_set():
             return
@@ -507,10 +533,29 @@ class HakimiMLServer:
         except RuntimeError:
             event.set()
 
+    def _check_drain_complete(self) -> None:
+        if self._draining and not self._drain_run_ids:
+            print(
+                f"[server] drained all deep runs (total_completed={self._runs_completed}), stopping cleanly",
+                flush=True,
+            )
+            self._schedule_stop()
+
+    def _on_drain_timeout(self) -> None:
+        if not self._draining:
+            return
+        print(
+            f"[server] drain timeout reached ({len(self._drain_run_ids)} run(s) still active, "
+            f"total_completed={self._runs_completed}), stopping cleanly",
+            flush=True,
+        )
+        self._drain_run_ids.clear()
+        self._schedule_stop()
+
     def _handle_run_end(
         self, msg: Mapping[str, Any], run_id: str = "unknown"
     ) -> dict[str, Any]:
-        run = self._runs.get(run_id, {})
+        run = self._runs.pop(run_id, {})
         record = dict(msg)
         record["event"] = "run_end"
         self._write_record(run_id, record)
@@ -549,10 +594,38 @@ class HakimiMLServer:
             f"final_wave={final_wave} avg_final_wave={avg_final_wave:.2f}",
             flush=True,
         )
+        self._drain_run_ids.discard(run_id)
         if self.max_runs > 0 and self._runs_completed >= self.max_runs:
-            print(f"[server] reached max_runs={self.max_runs}, stopping cleanly", flush=True)
-            self._schedule_stop()
-        self._runs.pop(run_id, None)
+            if not self.drain_active:
+                print(f"[server] reached max_runs={self.max_runs}, stopping cleanly", flush=True)
+                self._schedule_stop()
+            elif not self._draining:
+                deep = {
+                    rid
+                    for rid, info in self._runs.items()
+                    if int(_num(info.get("wave", 0), 0)) >= self.drain_min_wave
+                }
+                if deep:
+                    self._draining = True
+                    self._drain_run_ids = deep
+                    max_w = max(int(_num(self._runs[r].get("wave", 0), 0)) for r in deep)
+                    print(
+                        f"[server] reached max_runs={self.max_runs}; draining {len(deep)} active deep run(s) "
+                        f"(max_wave={max_w}, timeout={self.drain_timeout_sec:.0f}s)...",
+                        flush=True,
+                    )
+                    try:
+                        loop = asyncio.get_running_loop()
+                        self._drain_timer = loop.call_later(
+                            self.drain_timeout_sec, self._on_drain_timeout
+                        )
+                    except RuntimeError:
+                        self._drain_timer = None
+                else:
+                    print(f"[server] reached max_runs={self.max_runs}, stopping cleanly", flush=True)
+                    self._schedule_stop()
+            else:
+                self._check_drain_complete()
         self._close_episode_file(run_id)
         # Flush any leftover combat buffers for this run.
         for key in [k for k in self._combat_buffers if k[0] == run_id]:

@@ -129,7 +129,12 @@ def _launch_brotato_exe(
     if worker_appdata is not None:
         env = os.environ.copy()
         env["APPDATA"] = str(Path(worker_appdata).resolve())
-    return subprocess.Popen(cmd, cwd=str(exe_path.parent), env=env)
+    creationflags = (
+        getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
+        if sys.platform == "win32"
+        else 0
+    )
+    return subprocess.Popen(cmd, cwd=str(exe_path.parent), env=env, creationflags=creationflags)
 
 
 def _terminate_workers(workers_procs: list) -> None:
@@ -317,6 +322,26 @@ def build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Give each worker its own isolated APPDATA/Brotato profile under worker_profiles/",
     )
+    parser.add_argument(
+        "--drain-timeout",
+        dest="drain_timeout",
+        type=float,
+        default=120.0,
+        help="Seconds to let in-progress deep runs finish after reaching max_runs",
+    )
+    parser.add_argument(
+        "--drain-min-wave",
+        dest="drain_min_wave",
+        type=int,
+        default=3,
+        help="Minimum active wave for a run to be drained cleanly after max_runs",
+    )
+    parser.add_argument(
+        "--no-drain",
+        dest="no_drain",
+        action="store_true",
+        help="Stop immediately at max_runs without draining active deep runs",
+    )
     parser.add_argument("--no-autoloop", action="store_true")
     return parser
 
@@ -389,6 +414,9 @@ def main(argv: list[str] | None = None) -> None:
         wean_alpha=float(args.wean_alpha),
         explore_weapons=bool(args.explore_weapons),
         headless_render=bool(args.headless_render),
+        drain_active=(bool(args.exe) and int(args.workers) >= 2 and not bool(args.no_drain)),
+        drain_timeout_sec=float(args.drain_timeout),
+        drain_min_wave=int(args.drain_min_wave),
         data_dir=data_dir,
     )
 

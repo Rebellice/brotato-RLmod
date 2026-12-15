@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 import math
@@ -34,7 +35,8 @@ from brotato_ml.rl_dataset import (
     load_rl_transitions,
     split_rl_transitions_by_run,
 )
-from scripts import train_rl
+from brotato_ml.server import HakimiMLServer
+from scripts import rl_loop, train_rl
 
 _STATE: dict = {}
 
@@ -1219,6 +1221,133 @@ class TestTrainRLSmoke(unittest.TestCase):
                 self.assertTrue(math.isfinite(float(metric)))
         if torch.cuda.is_available():
             self.assertEqual(summary["device"], "cuda")
+
+
+class TestDrainBestAndEarlyStop(unittest.TestCase):
+    def test_1_server_drains_deep_active_run_before_stopping(self):
+        async def _run():
+            with tempfile.TemporaryDirectory() as tmp:
+                srv = HakimiMLServer(
+                    mode="collect",
+                    target_danger=6,
+                    max_runs=1,
+                    drain_active=True,
+                    drain_min_wave=3,
+                    drain_timeout_sec=10.0,
+                    data_dir=Path(tmp),
+                    catalog=_STATE["catalog"],
+                )
+                srv._stop_event = asyncio.Event()
+                try:
+                    srv._dispatch({"type": "run_start", "run_id": "run-deep", "character_id": "character_mage", "danger": 6})
+                    srv._dispatch({"type": "wave_end", "run_id": "run-deep", "wave": 3, "result": "ok"})
+                    srv._dispatch({"type": "run_start", "run_id": "run-fast", "character_id": "character_brawler", "danger": 6})
+                    srv._dispatch({"type": "wave_end", "run_id": "run-fast", "wave": 1, "result": "lost"})
+                    srv._dispatch({"type": "run_end", "run_id": "run-fast", "final_wave": 1, "won": False})
+
+                    await asyncio.sleep(0.08)
+                    self.assertTrue(srv._draining)
+                    self.assertEqual(srv._drain_run_ids, {"run-deep"})
+                    self.assertFalse(srv._stop_event.is_set())
+
+                    srv._dispatch({"type": "wave_end", "run_id": "run-deep", "wave": 5, "result": "lost"})
+                    srv._dispatch({"type": "run_end", "run_id": "run-deep", "final_wave": 5, "won": False})
+                    await asyncio.sleep(0.1)
+                    self.assertTrue(srv._stop_event.is_set())
+                    self.assertEqual(srv._runs_completed, 2)
+                finally:
+                    await srv.stop()
+
+        asyncio.run(_run())
+
+    def test_2_train_rl_patience_stops_early(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "ckpt_early"
+            args = train_rl.build_arg_parser().parse_args(
+                [
+                    "--episodes-dirs",
+                    str(_STATE["episodes_dir"]),
+                    "--out-dir",
+                    str(out_dir),
+                    "--target-danger",
+                    "6",
+                    "--epochs",
+                    "10",
+                    "--patience",
+                    "2",
+                    "--batch-size",
+                    "16",
+                    "--device",
+                    "cpu",
+                ]
+            )
+            losses = iter([1.0, 2.0, 2.5, 3.0])
+
+            def fake_eval(*_a, **_kw):
+                v = next(losses, 3.0)
+                return {
+                    "loss": v,
+                    "v_loss": v * 0.2,
+                    "q_loss": v * 0.3,
+                    "meta_loss": v * 0.2,
+                    "rank_loss": v * 0.2,
+                    "aux_loss": v * 0.1,
+                }
+
+            with mock.patch.object(train_rl, "_evaluate", side_effect=fake_eval):
+                summary = train_rl.run_training(args)
+            self.assertEqual(summary["best_epoch"], 1)
+            self.assertEqual(summary["epochs"], 3)
+
+    def test_3_rl_loop_uses_best_checkpoint_instead_of_latest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            replay_dir = Path(tmp) / "replay"
+            out_dir = Path(tmp) / "checkpoints_rl"
+            replay_dir.mkdir(parents=True, exist_ok=True)
+            out_dir.mkdir(parents=True, exist_ok=True)
+            best_p = out_dir / "rl_agent_best.pt"
+            latest_p = out_dir / "rl_agent_latest.pt"
+            best_p.write_bytes(b"best")
+            latest_p.write_bytes(b"latest")
+
+            seen_collect = []
+            seen_train_init = []
+
+            def fake_collect(**kwargs):
+                seen_collect.append(kwargs.get("checkpoint"))
+
+            def fake_train(_args, _rdir, _odir, _epochs, init_ckpt):
+                seen_train_init.append(init_ckpt)
+                return {
+                    "dataset_stats": {"runs": 2, "wins": 0, "avg_wave": 5.0, "median_wave": 5.0, "max_wave": 5, "avg_total_return": 8.0, "unique_starting_weapons": 2, "starting_weapons": [], "per_char": {}, "transitions": 10},
+                    "best_val_loss": 1.0,
+                    "best_val_v_loss": 0.1,
+                    "best_val_q_loss": 0.2,
+                    "best_epoch": 1,
+                    "epochs": 1,
+                }
+
+            args = rl_loop.build_arg_parser().parse_args(
+                [
+                    "--replay-dir",
+                    str(replay_dir),
+                    "--out-dir",
+                    str(out_dir),
+                    "--warmstart-target",
+                    "0",
+                    "--rounds",
+                    "1",
+                    "--runs-per-round",
+                    "2",
+                ]
+            )
+            with mock.patch.object(rl_loop, "_run_collect", side_effect=fake_collect), mock.patch.object(
+                rl_loop, "_train_once", side_effect=fake_train
+            ):
+                rl_loop.run_loop(args)
+
+            self.assertEqual(seen_collect, [str(best_p)])
+            self.assertEqual(seen_train_init, [None, str(best_p)])
 
 
 if __name__ == "__main__":
