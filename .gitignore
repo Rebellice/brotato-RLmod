@@ -15,6 +15,7 @@ Hakimi-ML/data_eval_*/
 Hakimi-ML/data_rl/
 Hakimi-ML/data_bench/
 Hakimi-ML/worker_profiles/
+Hakimi-ML/logs/
 Hakimi-ML/no_textures.pck
 Hakimi-ML/checkpoints/*.pt
 Hakimi-ML/checkpoints_rl/*.pt

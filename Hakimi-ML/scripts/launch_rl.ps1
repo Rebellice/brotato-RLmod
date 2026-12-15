@@ -183,9 +183,13 @@ $pyArgs = @(
     '--watchdog-sec', '75'
 )
 
+$logDir = Join-Path $MLRoot 'logs'
+$logFile = Join-Path $logDir ("train_{0}_d{1}.log" -f (Get-Date -Format 'yyyyMMdd_HHmmss'), $danger)
+
 Write-Host ''
 Write-Host ("[启动配置] 模式={0} | workers={1} | time_scale={2}x | danger={3} | rounds={4}x{5}" -f $choice, $workers, $timeScale, $danger, $rounds, $runsPerRound) -ForegroundColor Green
 Write-Host ("[命令预览] python {0}" -f ($pyArgs -join ' ')) -ForegroundColor DarkGray
+Write-Host ("[日志路径] {0}" -f $logFile) -ForegroundColor DarkCyan
 Write-Host ''
 
 if ($DryRun) {
@@ -193,9 +197,12 @@ if ($DryRun) {
     exit 0
 }
 
+New-Item -ItemType Directory -Path $logDir -Force | Out-Null
 Push-Location $MLRoot
+$prevEap = $ErrorActionPreference
 try {
-    & python @pyArgs
+    $ErrorActionPreference = 'Continue'
+    & python @pyArgs 2>&1 | Tee-Object -FilePath $logFile -Encoding utf8
     $exitCode = $LASTEXITCODE
     Write-Host ''
     if ($exitCode -eq 0) {
@@ -204,6 +211,7 @@ try {
         Write-Host ("[结束] 训练退出码: {0}" -f $exitCode) -ForegroundColor Yellow
     }
 } finally {
+    $ErrorActionPreference = $prevEap
     Pop-Location
     Stop-XboxBrotatoOnly
     Restore-MLRuntimeState
