@@ -5,11 +5,25 @@ const LOG_NAME = "Hakimi-AutoCombat"
 const HakimiOptionsScript = preload("res://mods-unpacked/Hakimi-AutoCombat/autobattler_options.gd")
 const MLBridgeScript = preload("res://mods-unpacked/Hakimi-AutoCombat/ml/ml_bridge.gd")
 
+const NO_TEXTURES_PCK = "C:/XboxGames/Brotato/mods-src/Hakimi-ML/no_textures.pck"
+
 var dir = ""
 var ext_dir = ""
 
 
+func _maybe_load_no_textures_pack() -> void:
+	for raw_arg in OS.get_cmdline_args():
+		var s = str(raw_arg).strip_edges().to_lower()
+		if s == "--ml-headless=1" or s == "--ml-headless" or s == "--ml_headless=1" or s == "--ml_headless":
+			var f = File.new()
+			if f.file_exists(NO_TEXTURES_PCK):
+				var ok = ProjectSettings.load_resource_pack(NO_TEXTURES_PCK, true)
+				print("BOTLOG ML no_textures_pck loaded=%s" % str(ok))
+			return
+
+
 func _init():
+	_maybe_load_no_textures_pack()
 	dir = ModLoaderMod.get_unpacked_dir() + MOD_DIR
 	ext_dir = dir + "extensions/"
 
