@@ -1,7 +1,7 @@
 {
-  "enabled": false,
+  "enabled": true,
   "port": 18765,
-  "time_scale": 3.0,
+  "time_scale": 6.0,
   "autoloop": true,
   "collect_combat": false,
   "mode": "rl_collect",
@@ -12,5 +12,6 @@
   ],
   "target_danger": 6,
   "prior_blend": 0.2,
-  "wean_alpha": 0.0
+  "wean_alpha": 0.0,
+  "headless_render": true
 }
