@@ -515,7 +515,7 @@ def tearDownModule() -> None:
 class TestRewards(unittest.TestCase):
     def test_1_wave_reward_monotonic_and_win_jackpot(self):
         self.assertEqual(rewards.WAVE_REWARD_GAMMA, 0.96)
-        self.assertEqual(rewards.RETURN_SCALE, 10.0)
+        self.assertEqual(rewards.RETURN_SCALE, 40.0)
         r1 = rewards.compute_wave_reward(1, True, False, 38.0, 0.0, 20.0)
         r5 = rewards.compute_wave_reward(5, True, False, 110.0, 0.0, 20.0)
         r10 = rewards.compute_wave_reward(10, True, False, 200.0, 0.0, 20.0)
@@ -1563,7 +1563,7 @@ class TestAsyncPipelineAndEnsemble(unittest.TestCase):
 
             train_calls = []
 
-            async def fake_spawn(argv, label, proc_holder=None):
+            async def fake_spawn(argv, label, proc_holder=None, **_kw):
                 train_calls.append((label, list(argv)))
                 await asyncio.sleep(0.05)
                 summary = {

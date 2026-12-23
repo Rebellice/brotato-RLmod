@@ -207,11 +207,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--async-pipeline", dest="async_pipeline", action="store_true")
     parser.add_argument("--train-on-start", dest="train_on_start", action="store_true")
+    parser.add_argument("--dyna-sim-runs", dest="dyna_sim_runs", type=int, default=0)
+    parser.add_argument("--dyna-pessimism", dest="dyna_pessimism", type=float, default=0.50)
+    parser.add_argument("--dyna-sim-weight", dest="dyna_sim_weight", type=float, default=0.35)
+    parser.add_argument("--dyna-wm-refresh", dest="dyna_wm_refresh", type=int, default=2)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--patience", type=int, default=6)
     parser.add_argument("--device", default="auto")
-    parser.add_argument("--temp-start", dest="temp_start", type=float, default=0.80)
-    parser.add_argument("--temp-end", dest="temp_end", type=float, default=0.15)
+    parser.add_argument("--temp-start", dest="temp_start", type=float, default=0.20)
+    parser.add_argument("--temp-end", dest="temp_end", type=float, default=0.04)
     parser.add_argument("--eps-start", dest="eps_start", type=float, default=0.15)
     parser.add_argument("--eps-end", dest="eps_end", type=float, default=0.02)
     parser.add_argument("--port", type=int, default=18765)
@@ -313,9 +317,11 @@ async def _spawn_train_subprocess(
     argv: list[str],
     label: str,
     proc_holder: list[Any] | None = None,
+    *,
+    script_name: str = "train_rl.py",
 ) -> tuple[int, float]:
     t0 = time.perf_counter()
-    cmd = [sys.executable, "-u", str(ROOT / "scripts" / "train_rl.py"), *argv]
+    cmd = [sys.executable, "-u", str(ROOT / "scripts" / script_name), *argv]
     proc = await asyncio.create_subprocess_exec(
         *cmd,
         cwd=str(ROOT),
@@ -509,7 +515,7 @@ async def _run_async_pipeline(args: argparse.Namespace) -> list[dict[str, Any]]:
         explore_weapons=False,
         headless_render=bool(args.headless_render),
         drain_active=(bool(args.exe) and int(args.workers) >= 2),
-        drain_timeout_sec=120.0,
+        drain_timeout_sec=240.0,
         drain_min_wave=3,
         policy_device=policy_device,
         ucb_beta=init_ucb,
@@ -585,13 +591,30 @@ async def _run_async_pipeline(args: argparse.Namespace) -> list[dict[str, Any]]:
             init_ckpt,
             seed_override=int(args.seed) + round_idx * 97,
         )
+        dyna_runs = max(0, int(getattr(args, "dyna_sim_runs", 0)))
+        script_name = "train_rl.py"
+        if dyna_runs > 0:
+            script_name = "dyna_train.py"
+            wm_path = out_dir / "world_model_best.pt"
+            sim_dir = ROOT / "data_rl" / f"dyna_sim_d{int(args.danger)}"
+            wm_refresh = max(1, int(getattr(args, "dyna_wm_refresh", 2)))
+            argv.extend([
+                "--sim-runs", str(dyna_runs),
+                "--sim-dir", str(sim_dir),
+                "--world-model-path", str(wm_path),
+                "--pessimism-beta", str(float(getattr(args, "dyna_pessimism", 0.50))),
+                "--sim-weight", str(float(getattr(args, "dyna_sim_weight", 0.35))),
+            ])
+            if wm_path.exists() and (round_idx % wm_refresh != 0):
+                argv.append("--skip-wm-train")
         runs_before = completed_runs
+        tag = "Dyna GPU trainer" if dyna_runs > 0 else "GPU trainer"
         print(
-            f"[async_rl] round {round_idx}/{rounds} GPU trainer started in background "
-            f"while CPU actors keep running (completed_runs={runs_before})",
+            f"[async_rl] round {round_idx}/{rounds} {tag} started in background "
+            f"while CPU actors keep running (completed_runs={runs_before}, dyna_sim={dyna_runs})",
             flush=True,
         )
-        rc, dt = await _spawn_train_subprocess(argv, f"gpu r={round_idx}", active_learner_proc)
+        rc, dt = await _spawn_train_subprocess(argv, f"gpu r={round_idx}", active_learner_proc, script_name=script_name)
         if rc != 0:
             print(f"[async_rl] WARNING: GPU trainer round {round_idx} exited with code {rc} after {dt:.1f}s", flush=True)
             return False

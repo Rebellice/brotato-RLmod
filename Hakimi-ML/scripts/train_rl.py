@@ -45,6 +45,20 @@ def build_arg_parser() -> argparse.ArgumentParser:
         nargs="+",
         default=["data_rl/replay"],
     )
+    parser.add_argument(
+        "--sim-dirs",
+        dest="sim_dirs",
+        nargs="*",
+        default=[],
+        help="Optional Dyna simulated replay directories (train-only, never in val)",
+    )
+    parser.add_argument(
+        "--sim-weight",
+        dest="sim_weight",
+        type=float,
+        default=0.35,
+        help="Sample weight assigned to simulated Dyna transitions relative to real=1.0",
+    )
     parser.add_argument("--out-dir", dest="out_dir", default="checkpoints_rl")
     parser.add_argument("--init-checkpoint", dest="init_checkpoint", default=None)
     parser.add_argument("--target-danger", dest="target_danger", type=int, default=6)
@@ -300,6 +314,7 @@ def _train_single_member(
     ensemble_size: int,
     member_seed: int,
     samples: Sequence[Mapping[str, Any]],
+    sim_samples: Sequence[Mapping[str, Any]],
     model_kwargs: dict[str, Any],
     device: torch.device,
     use_gpu_resident: bool,
@@ -324,6 +339,9 @@ def _train_single_member(
         train_samples = list(samples)
     if not val_samples:
         val_samples = list(train_samples)
+    # Append simulated Dyna transitions strictly to TRAIN only (100% real validation!).
+    if sim_samples:
+        train_samples = list(train_samples) + list(sim_samples)
 
     batch_size = max(1, int(args.batch_size))
     train_gpu_store: GPUResidentBatchStore | None = None
@@ -593,6 +611,27 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
     )
     if not samples:
         raise ValueError(f"No RL transitions found in {episodes_dirs}")
+    for s in samples:
+        s["sample_weight"] = 1.0
+
+    sim_dirs = list(getattr(args, "sim_dirs", None) or [])
+    sim_weight = max(0.0, float(getattr(args, "sim_weight", 0.35)))
+    sim_samples: list[dict[str, Any]] = []
+    if sim_dirs and sim_weight > 0.0:
+        sim_loaded, sim_stats = load_rl_transitions(
+            sim_dirs,
+            catalog,
+            target_danger=int(args.target_danger),
+            gamma=float(args.gamma),
+        )
+        for s in sim_loaded:
+            s["sample_weight"] = sim_weight
+        sim_samples = sim_loaded
+        print(
+            f"[train_rl] loaded {len(sim_samples)} Dyna sim transitions from {sim_stats.get('runs', 0)} "
+            f"sim runs (sim_weight={sim_weight:.2f}, val=100% real)",
+            flush=True,
+        )
 
     n_heads = max(1, int(getattr(args, "n_heads", 4)))
     n_layers = max(1, int(getattr(args, "n_layers", 1)))
@@ -632,6 +671,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
             ensemble_size=ensemble_size,
             member_seed=member_seed,
             samples=samples,
+            sim_samples=sim_samples,
             model_kwargs=model_kwargs,
             device=device,
             use_gpu_resident=use_gpu_resident,
@@ -720,6 +760,8 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
         "seed": seed,
         "num_train_samples": num_train,
         "num_val_samples": num_val,
+        "num_sim_samples": len(sim_samples),
+        "sim_weight": float(sim_weight) if sim_samples else 0.0,
         "best_epoch": int(best_epoch),
         "best_val_loss": _safe_float(best_val_loss),
         "best_val_v_loss": _safe_float(best_metrics.get("v_loss", 0.0)),

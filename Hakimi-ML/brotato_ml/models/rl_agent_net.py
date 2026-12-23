@@ -141,7 +141,7 @@ class BuildRLNet(nn.Module):
 
         self._init_weights()
         # Bias toward not locking (1-slot freeze opportunity cost) before positive lock returns are learned.
-        nn.init.constant_(self.lock_mlp[-1].bias, -0.20)
+        nn.init.constant_(self.lock_mlp[-1].bias, -0.05)
 
     def _init_weights(self) -> None:
         for module in self.modules():
@@ -267,15 +267,22 @@ class BuildRLNet(nn.Module):
         ).squeeze(-1)
 
 
-def expectile_loss(diff: torch.Tensor, tau: float = 0.70) -> torch.Tensor:
-    """Asymmetric squared loss used for IQL value expectile regression."""
+def expectile_loss(diff: torch.Tensor, tau: float = 0.70, beta: float = 1.0) -> torch.Tensor:
+    """Asymmetric Huber (Smooth-L1) loss used for IQL value expectile regression."""
     tau = float(tau)
+    beta = max(float(beta), 1e-6)
     weight = torch.where(
         diff > 0,
         torch.full_like(diff, tau),
         torch.full_like(diff, 1.0 - tau),
     )
-    return weight * diff.pow(2)
+    abs_diff = diff.abs()
+    huber = torch.where(
+        abs_diff < beta,
+        0.5 * diff.pow(2) / beta,
+        abs_diff - 0.5 * beta,
+    )
+    return weight * huber
 
 
 def _meta_index(action_type: torch.Tensor) -> torch.Tensor:
@@ -284,10 +291,15 @@ def _meta_index(action_type: torch.Tensor) -> torch.Tensor:
 
 
 def _masked_smooth_l1(
-    pred: torch.Tensor, target: torch.Tensor, mask: torch.Tensor
+    pred: torch.Tensor,
+    target: torch.Tensor,
+    mask: torch.Tensor,
+    weight: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Compute smooth-L1 mean over masked elements without host synchronization."""
     mask_f = mask.to(dtype=pred.dtype)
+    if weight is not None:
+        mask_f = mask_f * weight.to(dtype=pred.dtype).clamp_min(0.0)
     count = mask_f.sum()
     per_el = F.smooth_l1_loss(pred, target, reduction="none")
     return (per_el * mask_f).sum() / count.clamp_min(1.0)
@@ -300,7 +312,7 @@ def compute_iql_loss(
     *,
     tau: float = 0.70,
     gamma: float = 0.96,
-    return_scale: float = 10.0,
+    return_scale: float = 40.0,
     return_tensor_metrics: bool = False,
 ) -> tuple[torch.Tensor, dict[str, Any]]:
     """Compute IQL + AWAC-weighted ranking loss for one RL batch."""
@@ -348,28 +360,37 @@ def compute_iql_loss(
         )
         q_pred_target = torch.nan_to_num(q_pred_target, nan=0.0, posinf=0.0, neginf=0.0)
 
+    sw_raw = batch.get("sample_weight")
+    if sw_raw is not None:
+        sw = sw_raw.to(dtype=out_s["v"].dtype, device=out_s["v"].device).clamp_min(0.0)
+        sw_norm = sw / sw.mean().clamp_min(1e-6)
+    else:
+        sw = None
+        sw_norm = None
+
     # Value expectile loss.
-    v_loss = expectile_loss(q_pred_target.detach() - out_s["v"], tau=tau).mean()
+    v_per = expectile_loss(q_pred_target.detach() - out_s["v"], tau=tau)
+    v_loss = (v_per * sw_norm).mean() if sw_norm is not None else v_per.mean()
 
     # Twin Q loss (only actual state-transition purchases/picks/crate).
     after_mask = action_type == 0
-    q_loss = _masked_smooth_l1(out_a["q1"], q_target, after_mask) + _masked_smooth_l1(
-        out_a["q2"], q_target, after_mask
+    q_loss = _masked_smooth_l1(out_a["q1"], q_target, after_mask, sw) + _masked_smooth_l1(
+        out_a["q2"], q_target, after_mask, sw
     )
 
     # Meta-action Q losses.
     meta_q = model.score_meta_action(out_s["state_h"], meta_feats)
     meta_mask = (action_type >= 1) & (action_type <= 3)
     selected = meta_q.gather(1, meta_idx.unsqueeze(1)).squeeze(1)
-    meta_loss = _masked_smooth_l1(selected, q_target, meta_mask)
+    meta_loss = _masked_smooth_l1(selected, q_target, meta_mask, sw)
 
     hex_mask = action_type == 4
     adv_target = q_target - out_s["v"].detach()
-    meta_loss = meta_loss + _masked_smooth_l1(meta_q[:, 3], adv_target, hex_mask)
+    meta_loss = meta_loss + _masked_smooth_l1(meta_q[:, 3], adv_target, hex_mask, sw)
 
     lock_mask = action_type == 5
     lock_q = model.score_lock_action(out_s["state_h"], out_a["state_h"], lock_feats)
-    meta_loss = meta_loss + _masked_smooth_l1(lock_q, q_target, lock_mask)
+    meta_loss = meta_loss + _masked_smooth_l1(lock_q, q_target, lock_mask, sw)
 
     # Advantage-weighted candidate ranking loss (AWAC-style).
     rank_loss = zero
@@ -385,13 +406,18 @@ def compute_iql_loss(
             cand_out = model(flat)["q_min"].reshape(bsz, k)
             valid_rows = (cand_mask.sum(dim=1) >= 2.0) & (batch["cand_pos"] >= 0)
             mask_bool = cand_mask > 0.5
-            logits = cand_out.masked_fill(~mask_bool, -1e9)
+            scale_ratio = float(return_scale) / 10.0
+            logits = (cand_out * scale_ratio).masked_fill(~mask_bool, -1e9)
             log_probs = F.log_softmax(logits, dim=1)
             pos = batch["cand_pos"].clamp(0, max(0, k - 1)).long()
             chosen_logp = log_probs.gather(1, pos.unsqueeze(1)).squeeze(1)
             adv_weight = torch.exp(
-                torch.clamp((q_target - out_s["v"].detach()) * 2.0, -3.0, 3.0)
+                torch.clamp(
+                    (q_target - out_s["v"].detach()) * (2.0 * scale_ratio), -3.0, 3.0
+                )
             )
+            if sw is not None:
+                adv_weight = adv_weight * sw
             weights = torch.where(
                 valid_rows, adv_weight, torch.zeros_like(adv_weight)
             )
@@ -403,16 +429,20 @@ def compute_iql_loss(
     aux_loss = zero
     next_survive = batch.get("next_survive")
     if next_survive is not None:
-        aux_loss = aux_loss + 0.2 * F.binary_cross_entropy_with_logits(
+        bce_per = F.binary_cross_entropy_with_logits(
             out_s["next_survive_logit"],
             next_survive.to(dtype=out_s["next_survive_logit"].dtype).clamp(0.0, 1.0),
+            reduction="none",
         )
+        aux_loss = aux_loss + 0.2 * ((bce_per * sw_norm).mean() if sw_norm is not None else bce_per.mean())
     rem_target = batch.get("rem_waves")
     if rem_target is not None:
-        aux_loss = aux_loss + 0.05 * F.smooth_l1_loss(
+        rem_per = F.smooth_l1_loss(
             out_s["rem_waves"],
             rem_target.to(dtype=out_s["rem_waves"].dtype).clamp_min(0.0),
+            reduction="none",
         )
+        aux_loss = aux_loss + 0.05 * ((rem_per * sw_norm).mean() if sw_norm is not None else rem_per.mean())
 
     total = v_loss + q_loss + meta_loss + 0.5 * rank_loss + aux_loss
     total = torch.nan_to_num(total, nan=0.0, posinf=0.0, neginf=0.0)

@@ -86,13 +86,13 @@ if (Test-Path $d8Dir) {
 
 Write-Host ''
 Write-Host '============================================================' -ForegroundColor Cyan
-Write-Host '   Hakimi-ML 土豆兄弟离线->在线强化学习一键启动器' -ForegroundColor Cyan
-Write-Host '   异步流水线: CPU常驻多开采集 + RX 9070 XT 后台5模型集成训练 + 零停机热更新' -ForegroundColor DarkCyan
+Write-Host '   Hakimi-ML 土豆兄弟 AlphaArk+Dyna 离线->在线强化学习启动器' -ForegroundColor Cyan
+Write-Host '   异步双工: CPU常驻多开实机 + RX 9070 XT 世界模型模拟推演 + 5集成热更新' -ForegroundColor DarkCyan
 Write-Host '============================================================' -ForegroundColor Cyan
 Write-Host ("当前已累计回放: Danger 6 = {0} 个文件 | Danger 8 = {1} 个文件" -f $d6Count, $d8Count)
 Write-Host ''
 Write-Host '  [1] 边玩边训（推荐，直接回车） : 4 并发 × 6x | Danger 6 | 10 轮×12 局 (~1 GB 显存)'
-Write-Host '  [2] 挂机全速（离开电脑/通宵）   : 8 并发 × 6x | Danger 6 | 25 轮×16 局 (~2 GB 显存, ~120 局/时)'
+Write-Host '  [2] 挂机全速（离开电脑/通宵）   : 6 并发 × 6x | Danger 6 | 25 轮×16 局 (~2 GB 显存, 高吞吐不抢核)'
 Write-Host '  [3] 海克斯污染挑战（Danger 8）  : 6 并发 × 6x | Danger 8 | 15 轮×12 局 (独立经验池)'
 Write-Host '  [4] 自定义参数'
 Write-Host ''
@@ -111,16 +111,17 @@ $timeScale = 6.0
 $danger = 6
 $rounds = 10
 $runsPerRound = 12
+$dynaSimRuns = 200
 
 switch ($choice) {
     '1' {
-        $workers = 4; $timeScale = 6.0; $danger = 6; $rounds = 10; $runsPerRound = 12
+        $workers = 4; $timeScale = 6.0; $danger = 6; $rounds = 10; $runsPerRound = 12; $dynaSimRuns = 200
     }
     '2' {
-        $workers = 8; $timeScale = 6.0; $danger = 6; $rounds = 25; $runsPerRound = 16
+        $workers = 6; $timeScale = 6.0; $danger = 6; $rounds = 25; $runsPerRound = 16; $dynaSimRuns = 200
     }
     '3' {
-        $workers = 6; $timeScale = 6.0; $danger = 8; $rounds = 15; $runsPerRound = 12
+        $workers = 6; $timeScale = 6.0; $danger = 8; $rounds = 15; $runsPerRound = 12; $dynaSimRuns = 0
     }
     '4' {
         $workers = Read-IntDefault '并发 Worker 数 (1-12)' 6 1 12
@@ -128,6 +129,7 @@ switch ($choice) {
         $rounds = Read-IntDefault '在线自进化轮数 Rounds' 15 1 100
         $runsPerRound = Read-IntDefault '每轮采集局数 Runs/Round' 12 1 100
         $timeScale = Read-DoubleDefault '物理加速倍率 TimeScale (1-20)' 6.0 1.0 20.0
+        $dynaSimRuns = Read-IntDefault '每轮 Dyna 模拟推演局数 (0=关闭)' 200 0 2000
     }
     default {
         Write-Host ("未知选项 '{0}'，自动使用默认模式 [1] 边玩边训。" -f $choice) -ForegroundColor Yellow
@@ -182,15 +184,19 @@ $pyArgs = @(
     '--ensemble-size', '5',
     '--dropout', '0.25',
     '--weight-decay', '0.02',
-    '--patience', '6',
+    '--patience', '3',
     '--lr', '2e-4',
     '--batch-size', '256',
-    '--ucb-beta', '0.25',
+    '--ucb-beta', '0.15',
     '--policy-device', 'cpu',
     '--gpu-resident',
-    '--temp-start', '0.25',
-    '--temp-end', '0.08',
-    '--eps-start', '0.08',
+    '--dyna-sim-runs', "$dynaSimRuns",
+    '--dyna-pessimism', '0.50',
+    '--dyna-sim-weight', '0.35',
+    '--dyna-wm-refresh', '2',
+    '--temp-start', '0.04',
+    '--temp-end', '0.02',
+    '--eps-start', '0.04',
     '--eps-end', '0.02',
     '--watchdog-sec', '75'
 )
