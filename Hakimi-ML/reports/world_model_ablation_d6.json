@@ -1,0 +1,204 @@
+{
+  "dataset_stats": {
+    "runs_used": 1118,
+    "runs_skipped_danger": 0,
+    "runs_skipped_incomplete": 271,
+    "total_waves": 8397,
+    "survive_rate": 0.8693581040847922,
+    "wave_counts": {
+      "1": 1118,
+      "2": 1112,
+      "3": 1092,
+      "4": 1003,
+      "5": 975,
+      "6": 816,
+      "7": 664,
+      "8": 404,
+      "9": 357,
+      "10": 296,
+      "11": 139,
+      "12": 85,
+      "13": 64,
+      "14": 56,
+      "15": 48,
+      "16": 43,
+      "17": 41,
+      "18": 35,
+      "19": 25,
+      "20": 24
+    }
+  },
+  "split": {
+    "train": 5541,
+    "val": 1309,
+    "test": 1547
+  },
+  "blackbox": {
+    "train": {
+      "best_epoch": 11,
+      "best_val_loss": 0.8904,
+      "elapsed_sec": 9.49
+    },
+    "test": {
+      "n": 1547,
+      "roc_auc": 0.8062,
+      "bce": 0.3177,
+      "brier": 0.0972,
+      "ece": 0.0397,
+      "acc": 0.8604,
+      "gold_mae": 52.88,
+      "gold_log_mae": 0.4194,
+      "gold_r2": 0.5255,
+      "dmg_mae": 9.88,
+      "dmg_r2": 0.3349,
+      "buckets": {
+        "W1-5": {
+          "n": 950,
+          "surv_rate": 0.9421,
+          "auc": 0.8,
+          "brier": 0.0515,
+          "gold_mae": 25.04,
+          "dmg_mae": 3.92
+        },
+        "W6-10": {
+          "n": 483,
+          "surv_rate": 0.7516,
+          "auc": 0.7031,
+          "brier": 0.178,
+          "gold_mae": 83.33,
+          "dmg_mae": 16.6
+        },
+        "W11-20": {
+          "n": 114,
+          "surv_rate": 0.807,
+          "auc": 0.7579,
+          "brier": 0.136,
+          "gold_mae": 155.81,
+          "dmg_mae": 31.09
+        }
+      }
+    }
+  },
+  "physics_hybrid_1x": {
+    "train": {
+      "best_epoch": 8,
+      "best_val_loss": 0.7843,
+      "elapsed_sec": 5.23
+    },
+    "test": {
+      "n": 1547,
+      "roc_auc": 0.8622,
+      "bce": 0.2795,
+      "brier": 0.0867,
+      "ece": 0.0249,
+      "acc": 0.8759,
+      "gold_mae": 32.41,
+      "gold_log_mae": 0.2238,
+      "gold_r2": 0.7663,
+      "dmg_mae": 9.45,
+      "dmg_r2": 0.389,
+      "buckets": {
+        "W1-5": {
+          "n": 950,
+          "surv_rate": 0.9421,
+          "auc": 0.887,
+          "brier": 0.0423,
+          "gold_mae": 11.0,
+          "dmg_mae": 3.87
+        },
+        "W6-10": {
+          "n": 483,
+          "surv_rate": 0.7516,
+          "auc": 0.7627,
+          "brier": 0.1616,
+          "gold_mae": 52.33,
+          "dmg_mae": 16.1
+        },
+        "W11-20": {
+          "n": 114,
+          "surv_rate": 0.807,
+          "auc": 0.8043,
+          "brier": 0.1384,
+          "gold_mae": 126.46,
+          "dmg_mae": 27.79
+        }
+      }
+    }
+  },
+  "physics_hybrid_5ens": {
+    "members": [
+      {
+        "best_epoch": 18,
+        "best_val_loss": 0.7599,
+        "elapsed_sec": 8.2
+      },
+      {
+        "best_epoch": 32,
+        "best_val_loss": 0.6943,
+        "elapsed_sec": 12.96
+      },
+      {
+        "best_epoch": 13,
+        "best_val_loss": 0.7538,
+        "elapsed_sec": 5.53
+      },
+      {
+        "best_epoch": 24,
+        "best_val_loss": 0.7896,
+        "elapsed_sec": 9.74
+      },
+      {
+        "best_epoch": 19,
+        "best_val_loss": 0.7289,
+        "elapsed_sec": 8.76
+      }
+    ],
+    "test": {
+      "n": 1547,
+      "roc_auc": 0.8772,
+      "bce": 0.2748,
+      "brier": 0.0867,
+      "ece": 0.0431,
+      "acc": 0.8727,
+      "gold_mae": 31.32,
+      "gold_log_mae": 0.2129,
+      "gold_r2": 0.7711,
+      "dmg_mae": 9.15,
+      "dmg_r2": 0.4299,
+      "buckets": {
+        "W1-5": {
+          "n": 950,
+          "surv_rate": 0.9421,
+          "auc": 0.9095,
+          "brier": 0.0402,
+          "gold_mae": 10.09,
+          "dmg_mae": 3.59
+        },
+        "W6-10": {
+          "n": 483,
+          "surv_rate": 0.7516,
+          "auc": 0.7851,
+          "brier": 0.1611,
+          "gold_mae": 50.82,
+          "dmg_mae": 15.58
+        },
+        "W11-20": {
+          "n": 114,
+          "surv_rate": 0.807,
+          "auc": 0.7846,
+          "brier": 0.1593,
+          "gold_mae": 125.61,
+          "dmg_mae": 28.28
+        }
+      }
+    },
+    "epistemic_uncertainty_spearman_vs_error": 0.9171,
+    "mean_epistemic_std": 0.0364
+  },
+  "rx9070xt_throughput": {
+    "batch_size": 4096,
+    "ensemble_size": 5,
+    "waves_per_sec": 31719.5,
+    "equiv_20wave_runs_per_min": 95158.4
+  }
+}

@@ -1,0 +1,587 @@
+"""Physics-Informed Combat World Model for Brotato + Hextech.
+
+Predicts wave combat outcomes strictly from pre-combat ``BuildState`` (never
+post-wave state) optionally fused with exact Brotato/Hextech wave-threat and
+player-vs-wave dimensionless matchup ratios (``wave_data.py``).
+"""
+
+from __future__ import annotations
+
+import copy
+import math
+import zlib
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+import numpy as np
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+from ..catalog import HextechCatalog
+from ..dataset import FEATURE_KEYS, INT_FEATURE_KEYS, load_episode_records
+from ..features import (
+    CHAR_MECH_DIM,
+    CONTEXT_DIM,
+    HEXTECH_FEAT_DIM,
+    ITEM_TAG_DIM,
+    NUM_CHAR_BUCKETS,
+    STATS_FEAT_DIM,
+    WEAPON_FEAT_DIM,
+    apply_hypothetical_hextech,
+    apply_hypothetical_starting_weapon,
+    encode_build_state,
+)
+from ..rl_dataset import _canonical_starting_base, _resolve_danger
+from ..wave_data import (
+    WAVE_MATCHUP_DIM,
+    WaveProfileTable,
+    encode_wave_matchup_features,
+    expected_wave_gold_ceiling,
+)
+from .rl_agent_net import _masked_pool, _mlp
+
+
+def _finite(value: Any, default: float = 0.0) -> float:
+    try:
+        out = float(value)
+    except (TypeError, ValueError):
+        return default
+    return out if math.isfinite(out) else default
+
+
+def _iter_jsonl(dirs: Sequence[str | Path]) -> list[Path]:
+    paths: list[Path] = []
+    seen: set[Path] = set()
+    for d in dirs:
+        p = Path(d)
+        if not p.exists():
+            continue
+        if p.is_file() and p.suffix == ".jsonl":
+            rp = p.resolve()
+            if rp not in seen:
+                seen.add(rp)
+                paths.append(p)
+        else:
+            for item in sorted(p.rglob("*.jsonl")):
+                rp = item.resolve()
+                if rp not in seen:
+                    seen.add(rp)
+                    paths.append(item)
+    return paths
+
+
+def _extract_starting_weapon_offer(records: Sequence[Mapping[str, Any]]) -> tuple[str, dict[str, Any] | None]:
+    char_id = ""
+    weapon_offer: dict[str, Any] | None = None
+    for rec in records:
+        rtype = str(rec.get("type", "") or rec.get("event", "") or "")
+        if rtype == "run_start":
+            if rec.get("character_id"):
+                char_id = str(rec["character_id"])
+            if rec.get("starting_weapon") and weapon_offer is None:
+                weapon_offer = {"id": str(rec["starting_weapon"])}
+        elif rtype == "decide_menu" and str(rec.get("kind", "")).lower() == "weapon":
+            req = rec.get("request") if isinstance(rec.get("request"), Mapping) else {}
+            resp = rec.get("response") if isinstance(rec.get("response"), Mapping) else {}
+            if not char_id and req.get("character_id"):
+                char_id = str(req["character_id"])
+            idx = resp.get("index", rec.get("index"))
+            opts = req.get("options") if isinstance(req.get("options"), list) else []
+            for pos, opt in enumerate(opts):
+                if isinstance(opt, Mapping) and int(_finite(opt.get("index", pos), pos)) == int(_finite(idx, -1)):
+                    weapon_offer = dict(opt)
+                    break
+    return char_id, weapon_offer
+
+
+def load_combat_wave_samples(
+    episodes_dirs: Sequence[str | Path],
+    catalog: HextechCatalog,
+    profiles: WaveProfileTable,
+    *,
+    target_danger: int = 6,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Extract strictly pre-combat BuildState -> wave_end outcome samples.
+
+    Zero target leakage: NEVER uses ``wave_end(w)["build_state"]`` (which is
+    recorded after combat finishes). Uses the pre-combat shop ``"go"`` state
+    or final decision state strictly preceding ``wave_end(w)``.
+    """
+    samples: list[dict[str, Any]] = []
+    runs_used = 0
+    runs_skipped_danger = 0
+    runs_skipped_incomplete = 0
+    wave_counts: dict[int, int] = {}
+    survive_count = 0
+
+    for path in _iter_jsonl(episodes_dirs):
+        records = load_episode_records(path)
+        if not records:
+            continue
+        has_run_end = any(
+            str(r.get("type", "") or r.get("event", "") or "") == "run_end"
+            for r in records
+        )
+        if not has_run_end:
+            runs_skipped_incomplete += 1
+            continue
+        danger = _resolve_danger(records)
+        if danger is None or int(danger) != int(target_danger):
+            runs_skipped_danger += 1
+            continue
+
+        run_id = path.stem
+        for r in records:
+            if r.get("run_id"):
+                run_id = str(r["run_id"])
+                break
+
+        char_id, start_w_offer = _extract_starting_weapon_offer(records)
+        if start_w_offer is not None:
+            current_state: dict[str, Any] = apply_hypothetical_starting_weapon(
+                char_id, start_w_offer, int(target_danger)
+            )
+        else:
+            current_state = _canonical_starting_base(char_id, int(target_danger))
+
+        prev_wave_end_state: dict[str, Any] | None = None
+        last_pre_state: dict[str, Any] | None = None
+        last_shop_go_state: dict[str, Any] | None = None
+        seen_wave_start = False
+
+        for rec in records:
+            rtype = str(rec.get("type", "") or rec.get("event", "") or "")
+            bs = rec.get("build_state")
+            if isinstance(bs, Mapping) and bs:
+                if rtype in ("decide_shop", "decide_hextech", "decide_upgrade", "decide_crate"):
+                    last_pre_state = copy.deepcopy(dict(bs))
+                    seen_wave_start = True
+                    if rtype == "decide_hextech":
+                        resp = rec.get("response") if isinstance(rec.get("response"), Mapping) else {}
+                        act = str(resp.get("action", rec.get("action", "")) or "")
+                        if act == "pick":
+                            idx = int(_finite(resp.get("index", rec.get("index", -1)), -1))
+                            req = rec.get("request") if isinstance(rec.get("request"), Mapping) else {}
+                            for pos, off in enumerate(req.get("offers") or []):
+                                if isinstance(off, Mapping) and int(_finite(off.get("index", pos), pos)) == idx:
+                                    aug_id = str(off.get("id", "") or "")
+                                    if aug_id:
+                                        last_pre_state = apply_hypothetical_hextech(last_pre_state, aug_id)
+                                    break
+                    if rtype == "decide_shop":
+                        resp = rec.get("response") if isinstance(rec.get("response"), Mapping) else {}
+                        act = str(resp.get("action", rec.get("action", "")) or "")
+                        if act == "go":
+                            last_shop_go_state = copy.deepcopy(last_pre_state)
+            if rtype == "wave_end":
+                wave = int(_finite(rec.get("wave", 0), 0))
+                if wave <= 0:
+                    continue
+                if last_shop_go_state is not None:
+                    pre_state = last_shop_go_state
+                elif last_pre_state is not None:
+                    pre_state = last_pre_state
+                elif prev_wave_end_state is not None:
+                    pre_state = copy.deepcopy(prev_wave_end_state)
+                    pre_state["wave"] = wave
+                else:
+                    pre_state = copy.deepcopy(current_state)
+                    pre_state["wave"] = wave
+
+                # Ensure wave/danger/next_wave flags reflect entering wave `w`.
+                pre_state = copy.deepcopy(pre_state)
+                pre_state["danger"] = int(target_danger)
+                if prev_wave_end_state is not None and isinstance(prev_wave_end_state.get("next_wave"), Mapping):
+                    nw = copy.deepcopy(dict(prev_wave_end_state["next_wave"]))
+                    nw["wave"] = wave
+                    pre_state["next_wave"] = nw
+                else:
+                    prof = profiles.get(int(target_danger), wave)
+                    pre_state["next_wave"] = {
+                        "wave": wave,
+                        "is_boss": bool(prof.get("has_boss", False)),
+                        "is_elite": False,
+                        "is_horde": _finite(prof.get("expected_enemy_count", 0.0)) >= 120.0,
+                    }
+
+                result = str(rec.get("result", "") or "").strip().lower()
+                survived = 1.0 if result in ("ok", "won") else 0.0
+                gold_earned = max(0.0, _finite(rec.get("gold_earned", 0.0), 0.0))
+                dmg_taken = max(0.0, _finite(rec.get("damage_taken", 0.0), 0.0))
+                hits_taken = max(0.0, _finite(rec.get("hits_taken", 0.0), 0.0))
+
+                feats = encode_build_state(pre_state, catalog)
+                wave_phys = encode_wave_matchup_features(
+                    pre_state, profiles, target_wave=wave, target_danger=int(target_danger)
+                )
+                gold_ceil = expected_wave_gold_ceiling(
+                    pre_state, profiles, target_wave=wave, target_danger=int(target_danger)
+                )
+
+                samples.append(
+                    {
+                        "run_id": run_id,
+                        "wave": wave,
+                        "character_id": str(pre_state.get("character_id", char_id) or ""),
+                        "build_feats": {k: np.asarray(feats[k]) for k in FEATURE_KEYS},
+                        "wave_physics": wave_phys,
+                        "gold_ceiling": np.float32(gold_ceil),
+                        "survived": np.float32(survived),
+                        "gold_earned": np.float32(gold_earned),
+                        "damage_taken": np.float32(dmg_taken),
+                        "hits_taken": np.float32(hits_taken),
+                        "has_shop_go": bool(last_shop_go_state is not None or (wave == 1 and seen_wave_start)),
+                    }
+                )
+                wave_counts[wave] = wave_counts.get(wave, 0) + 1
+                survive_count += int(survived > 0.5)
+
+                if isinstance(bs, Mapping) and bs:
+                    prev_wave_end_state = copy.deepcopy(dict(bs))
+                last_pre_state = None
+                last_shop_go_state = None
+
+        runs_used += 1
+
+    stats = {
+        "runs_used": runs_used,
+        "runs_skipped_danger": runs_skipped_danger,
+        "runs_skipped_incomplete": runs_skipped_incomplete,
+        "total_waves": len(samples),
+        "survive_rate": survive_count / max(1, len(samples)),
+        "wave_counts": {str(k): v for k, v in sorted(wave_counts.items())},
+    }
+    return samples, stats
+
+
+def split_wave_samples_train_val_test(
+    samples: Sequence[Mapping[str, Any]],
+    *,
+    val_frac: float = 0.15,
+    test_frac: float = 0.15,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Deterministic CRC32 run-level 3-way split with zero run leakage."""
+    test_cut = int(round(max(0.0, min(0.4, test_frac)) * 100))
+    val_cut = test_cut + int(round(max(0.0, min(0.4, val_frac)) * 100))
+    train: list[dict[str, Any]] = []
+    val: list[dict[str, Any]] = []
+    test: list[dict[str, Any]] = []
+    for s in samples:
+        rid = str(s.get("run_id", "unknown"))
+        bucket = (zlib.crc32(rid.encode("utf-8")) & 0xFFFFFFFF) % 100
+        if bucket < test_cut:
+            test.append(dict(s))
+        elif bucket < val_cut:
+            val.append(dict(s))
+        else:
+            train.append(dict(s))
+    return train, val, test
+
+
+def split_wave_samples_kfold(
+    samples: Sequence[Mapping[str, Any]],
+    fold_idx: int,
+    num_folds: int,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Deterministic CRC32 K-fold split for ensemble members."""
+    k = max(2, int(num_folds))
+    f = int(fold_idx) % k
+    train: list[dict[str, Any]] = []
+    val: list[dict[str, Any]] = []
+    for s in samples:
+        rid = str(s.get("run_id", "unknown"))
+        if (zlib.crc32(rid.encode("utf-8")) & 0xFFFFFFFF) % k == f:
+            val.append(dict(s))
+        else:
+            train.append(dict(s))
+    if not val:
+        val = train
+    if not train:
+        train = val
+    return train, val
+
+
+class CombatWorldModel(nn.Module):
+    """Joint BuildState (+ optional 24D wave physics matchup) combat outcome predictor."""
+
+    def __init__(
+        self,
+        num_augments: int,
+        *,
+        feat_dim: int = HEXTECH_FEAT_DIM,
+        wave_physics_dim: int = WAVE_MATCHUP_DIM,
+        d_model: int = 128,
+        char_emb_dim: int = 16,
+        n_heads: int = 4,
+        n_layers: int = 2,
+        dropout: float = 0.25,
+        use_wave_physics: bool = True,
+    ) -> None:
+        super().__init__()
+        self.num_augments = int(num_augments)
+        self.feat_dim = int(feat_dim)
+        self.wave_physics_dim = int(wave_physics_dim)
+        self.d_model = int(d_model)
+        self.use_wave_physics = bool(use_wave_physics)
+        self.vocab_size = self.num_augments + 2
+
+        self.char_embedding = nn.Embedding(NUM_CHAR_BUCKETS, char_emb_dim)
+        self.char_context_encoder = _mlp(
+            char_emb_dim + CHAR_MECH_DIM + CONTEXT_DIM, d_model, d_model, dropout
+        )
+        self.stats_encoder = _mlp(STATS_FEAT_DIM, d_model, d_model, dropout)
+        self.item_encoder = _mlp(ITEM_TAG_DIM, d_model, d_model, dropout)
+        self.weapon_encoder = _mlp(WEAPON_FEAT_DIM, d_model, d_model, dropout)
+        self.weapon_pool_proj = _mlp(d_model * 2, d_model, d_model, dropout)
+
+        self.hextech_id_embedding = nn.Embedding(self.vocab_size, d_model)
+        self.hextech_feat_proj = nn.Linear(self.feat_dim, d_model)
+        enc_layer = nn.TransformerEncoderLayer(
+            d_model=d_model,
+            nhead=n_heads,
+            dim_feedforward=d_model * 2,
+            dropout=dropout,
+            activation="gelu",
+            batch_first=True,
+            norm_first=True,
+        )
+        self.hextech_transformer = nn.TransformerEncoder(
+            enc_layer, num_layers=n_layers, enable_nested_tensor=False
+        )
+
+        self.fusion_query_encoder = _mlp(d_model * 3, d_model, d_model, dropout)
+        self.cross_attn = nn.MultiheadAttention(
+            embed_dim=d_model, num_heads=n_heads, dropout=dropout, batch_first=True
+        )
+        self.cross_norm = nn.LayerNorm(d_model)
+        self.fusion_mlp = _mlp(d_model * 4, d_model, d_model, dropout)
+        self.trunk = _mlp(d_model, d_model, d_model, dropout)
+        self.trunk_norm = nn.LayerNorm(d_model)
+
+        if self.use_wave_physics:
+            self.wave_physics_encoder = _mlp(wave_physics_dim, d_model, d_model, dropout)
+            self.physics_fuse = _mlp(d_model * 3, d_model, d_model, dropout)
+            self.physics_norm = nn.LayerNorm(d_model)
+            self.gold_ratio_head = _mlp(d_model, d_model, 1, dropout)
+        else:
+            self.wave_physics_encoder = None
+            self.physics_fuse = None
+            self.physics_norm = None
+            self.gold_direct_head = _mlp(d_model, d_model, 1, dropout)
+
+        self.survive_head = _mlp(d_model, d_model, 1, dropout)
+        self.dmg_head = _mlp(d_model, d_model, 1, dropout)
+        self.hits_head = _mlp(d_model, d_model, 1, dropout)
+
+        self._init_weights()
+
+    def _init_weights(self) -> None:
+        for module in self.modules():
+            if isinstance(module, nn.Linear):
+                nn.init.xavier_uniform_(module.weight)
+                if module.bias is not None:
+                    nn.init.zeros_(module.bias)
+            elif isinstance(module, nn.Embedding):
+                nn.init.normal_(module.weight, mean=0.0, std=0.02)
+
+    def _encode_hextech(
+        self, ids: torch.Tensor, feats: torch.Tensor, mask: torch.Tensor
+    ) -> torch.Tensor:
+        ids = ids.long().clamp(0, self.vocab_size - 1)
+        tokens = self.hextech_id_embedding(ids) + self.hextech_feat_proj(feats)
+        valid = mask.bool()
+        mask_f = valid.to(dtype=tokens.dtype).unsqueeze(-1)
+        tokens = tokens * mask_f
+        empty_rows = ~valid.any(dim=1)
+        key_padding_mask = (~valid) & (~empty_rows).unsqueeze(1)
+        tokens = self.hextech_transformer(tokens, src_key_padding_mask=key_padding_mask)
+        return tokens * mask_f
+
+    def forward(self, batch: Mapping[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+        bf = batch["build_feats"] if "build_feats" in batch else batch
+        char_h = self.char_embedding(bf["char_idx"].long().clamp(0, NUM_CHAR_BUCKETS - 1))
+        char_ctx = self.char_context_encoder(
+            torch.cat([char_h, bf["char_mech"], bf["context_vec"]], dim=-1)
+        )
+        stats_h = self.stats_encoder(bf["stats_vec"])
+        item_h = self.item_encoder(bf["item_tags"])
+
+        w_mask = bf["weapon_mask"]
+        w_tokens = self.weapon_encoder(bf["weapon_feats"]) * w_mask.to(dtype=bf["weapon_feats"].dtype).unsqueeze(-1)
+        w_mean, w_max = _masked_pool(w_tokens, w_mask)
+        weapon_sum = self.weapon_pool_proj(torch.cat([w_mean, w_max], dim=-1))
+
+        h_tokens = self._encode_hextech(bf["hextech_ids"], bf["hextech_feats"], bf["hextech_mask"])
+        h_mean, _ = _masked_pool(h_tokens, bf["hextech_mask"])
+
+        query = self.fusion_query_encoder(torch.cat([char_ctx, stats_h, weapon_sum], dim=-1)) + item_h
+        kv_tokens = torch.cat([w_tokens, h_tokens], dim=1)
+        kv_mask = torch.cat([w_mask.bool(), bf["hextech_mask"].bool()], dim=1)
+        kv_empty = ~kv_mask.any(dim=1)
+        attn_out, _ = self.cross_attn(
+            query.unsqueeze(1),
+            kv_tokens,
+            kv_tokens,
+            key_padding_mask=(~kv_mask) & (~kv_empty).unsqueeze(1),
+            need_weights=False,
+        )
+        attn_out = attn_out.squeeze(1) * kv_mask.any(dim=1, keepdim=True).to(dtype=query.dtype)
+        attn_out = self.cross_norm(attn_out + query)
+
+        fused = self.fusion_mlp(torch.cat([query, attn_out, weapon_sum, h_mean], dim=-1))
+        h = self.trunk_norm(self.trunk(fused) + fused)
+
+        if self.use_wave_physics:
+            wp = batch["wave_physics"].to(dtype=h.dtype)
+            w_h = self.wave_physics_encoder(wp)
+            h = self.physics_norm(self.physics_fuse(torch.cat([h, w_h, h * w_h], dim=-1)) + h)
+            # Structured gold prediction: bounded collection/kill multiplier * exact wave gold ceiling.
+            gold_ceil = batch["gold_ceiling"].to(dtype=h.dtype).clamp_min(10.0)
+            eff = 3.0 * torch.sigmoid(self.gold_ratio_head(h).squeeze(-1))
+            gold_pred = eff * gold_ceil
+            gold_log_pred = torch.log1p(gold_pred)
+        else:
+            gold_log_pred = F.softplus(self.gold_direct_head(h).squeeze(-1)) * 2.0
+            gold_pred = torch.expm1(gold_log_pred.clamp_max(10.0))
+
+        survive_logit = self.survive_head(h).squeeze(-1)
+        dmg_log_pred = F.softplus(self.dmg_head(h).squeeze(-1))
+        hits_log_pred = F.softplus(self.hits_head(h).squeeze(-1))
+        return {
+            "survive_logit": survive_logit,
+            "survive_prob": torch.sigmoid(survive_logit),
+            "gold_pred": gold_pred,
+            "gold_log_pred": gold_log_pred,
+            "dmg_log_pred": dmg_log_pred,
+            "dmg_pred": torch.expm1(dmg_log_pred.clamp_max(10.0)),
+            "hits_log_pred": hits_log_pred,
+        }
+
+
+def compute_world_model_loss(
+    model: CombatWorldModel, batch: Mapping[str, torch.Tensor]
+) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+    out = model(batch)
+    y_surv = batch["survived"].to(dtype=out["survive_logit"].dtype).clamp(0.0, 1.0)
+    y_gold_log = torch.log1p(batch["gold_earned"].to(dtype=out["gold_log_pred"].dtype).clamp_min(0.0))
+    y_dmg_log = torch.log1p(batch["damage_taken"].to(dtype=out["dmg_log_pred"].dtype).clamp_min(0.0))
+    y_hits_log = torch.log1p(batch["hits_taken"].to(dtype=out["hits_log_pred"].dtype).clamp_min(0.0))
+
+    bce = F.binary_cross_entropy_with_logits(out["survive_logit"], y_surv)
+    gold_loss = F.smooth_l1_loss(out["gold_log_pred"], y_gold_log)
+    dmg_loss = F.smooth_l1_loss(out["dmg_log_pred"], y_dmg_log)
+    hits_loss = F.smooth_l1_loss(out["hits_log_pred"], y_hits_log)
+
+    total = 1.5 * bce + 1.0 * gold_loss + 0.5 * dmg_loss + 0.25 * hits_loss
+    return total, {
+        "loss": total.detach(),
+        "bce": bce.detach(),
+        "gold_loss": gold_loss.detach(),
+        "dmg_loss": dmg_loss.detach(),
+        "hits_loss": hits_loss.detach(),
+    }
+
+
+def stack_wave_samples_to_device(
+    samples: Sequence[Mapping[str, Any]], device: torch.device
+) -> dict[str, Any]:
+    """Pack wave samples into a single GPU-resident tensor dictionary."""
+    bf: dict[str, torch.Tensor] = {}
+    for k in FEATURE_KEYS:
+        arr = np.stack([s["build_feats"][k] for s in samples], axis=0)
+        t = torch.from_numpy(np.ascontiguousarray(arr))
+        t = t.to(device=device, dtype=torch.long if k in INT_FEATURE_KEYS else torch.float32)
+        bf[k] = t
+
+    def _fvec(name: str) -> torch.Tensor:
+        arr = np.asarray([s[name] for s in samples], dtype=np.float32)
+        return torch.from_numpy(np.ascontiguousarray(arr)).to(device=device, dtype=torch.float32)
+
+    return {
+        "build_feats": bf,
+        "wave_physics": _fvec("wave_physics"),
+        "gold_ceiling": _fvec("gold_ceiling"),
+        "survived": _fvec("survived"),
+        "gold_earned": _fvec("gold_earned"),
+        "damage_taken": _fvec("damage_taken"),
+        "hits_taken": _fvec("hits_taken"),
+    }
+
+
+def roc_auc_score(y_true: Sequence[float], y_score: Sequence[float]) -> float:
+    """Pure-Python Mann-Whitney ROC-AUC handling ties."""
+    pairs = sorted(zip(y_score, y_true), key=lambda x: x[0])
+    n_pos = sum(1 for _, y in pairs if y > 0.5)
+    n_neg = len(pairs) - n_pos
+    if n_pos == 0 or n_neg == 0:
+        return 0.5
+    rank_sum = 0.0
+    i = 0
+    while i < len(pairs):
+        j = i
+        while j < len(pairs) and pairs[j][0] == pairs[i][0]:
+            j += 1
+        avg_rank = 0.5 * ((i + 1) + j)
+        pos_in_tie = sum(1 for k in range(i, j) if pairs[k][1] > 0.5)
+        rank_sum += avg_rank * pos_in_tie
+        i = j
+    return float((rank_sum - n_pos * (n_pos + 1) / 2.0) / (n_pos * n_neg))
+
+
+def regression_r2(y_true: np.ndarray, y_pred: np.ndarray) -> float:
+    y_true = np.asarray(y_true, dtype=np.float64)
+    y_pred = np.asarray(y_pred, dtype=np.float64)
+    ss_res = float(np.sum((y_true - y_pred) ** 2))
+    ss_tot = float(np.sum((y_true - np.mean(y_true)) ** 2))
+    if ss_tot <= 1e-12:
+        return 0.0
+    return float(1.0 - ss_res / ss_tot)
+
+
+def ece_score(y_true: np.ndarray, probs: np.ndarray, bins: int = 10) -> float:
+    y_true = np.asarray(y_true, dtype=np.float64)
+    probs = np.clip(np.asarray(probs, dtype=np.float64), 0.0, 1.0)
+    n = len(y_true)
+    if n == 0:
+        return 0.0
+    ece = 0.0
+    for b in range(bins):
+        lo = b / bins
+        hi = (b + 1) / bins
+        if b == bins - 1:
+            mask = (probs >= lo) & (probs <= hi)
+        else:
+            mask = (probs >= lo) & (probs < hi)
+        if np.any(mask):
+            ece += (np.sum(mask) / n) * abs(float(np.mean(y_true[mask])) - float(np.mean(probs[mask])))
+    return float(ece)
+
+
+def spearman_corr(a: np.ndarray, b: np.ndarray) -> float:
+    a = np.asarray(a, dtype=np.float64)
+    b = np.asarray(b, dtype=np.float64)
+    if len(a) < 3:
+        return 0.0
+    ra = np.argsort(np.argsort(a)).astype(np.float64)
+    rb = np.argsort(np.argsort(b)).astype(np.float64)
+    ra -= np.mean(ra)
+    rb -= np.mean(rb)
+    denom = float(np.sqrt(np.sum(ra ** 2) * np.sum(rb ** 2)))
+    if denom <= 1e-12:
+        return 0.0
+    return float(np.sum(ra * rb) / denom)
+
+
+__all__ = [
+    "CombatWorldModel",
+    "compute_world_model_loss",
+    "ece_score",
+    "load_combat_wave_samples",
+    "regression_r2",
+    "roc_auc_score",
+    "spearman_corr",
+    "split_wave_samples_kfold",
+    "split_wave_samples_train_val_test",
+    "stack_wave_samples_to_device",
+]
