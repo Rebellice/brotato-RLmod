@@ -226,7 +226,7 @@ class BrotatoSimEnv:
         self.req_id = 0
 
         self.base_stats: dict[str, float] = {
-            "stat_max_hp": 0.0,
+            "stat_max_hp": 10.0,
             "stat_hp_regen": 0.0,
             "stat_lifesteal": 0.0,
             "stat_damage": 0.0,
@@ -290,14 +290,15 @@ class BrotatoSimEnv:
                     eff[k] += float(v)
         return eff
 
-    def build_state(self, *, next_wave: int | None = None) -> dict[str, Any]:
+    def build_state(self, *, state_wave: int | None = None, next_wave: int | None = None) -> dict[str, Any]:
         stats = self._effective_stats()
+        sw = int(state_wave if state_wave is not None else self.wave)
         nw = int(next_wave if next_wave is not None else self.wave)
         prof = self.profiles.get(self.danger, nw)
-        hp_max = max(1, int(round(10.0 + (self.wave - 1) + stats.get("stat_max_hp", 0.0))))
+        hp_max = max(1, int(round(stats.get("stat_max_hp", 10.0))))
         return {
             "character_id": self.character_id,
-            "wave": int(self.wave),
+            "wave": sw,
             "danger": int(self.danger),
             "gold": int(self.gold),
             "hp_cur": hp_max,
@@ -421,7 +422,7 @@ class BrotatoSimEnv:
             }
         )
 
-    def _run_hextech(self, policy: Any) -> None:
+    def _run_hextech(self, policy: Any, *, state_wave: int | None = None, next_wave: int | None = None) -> None:
         held_ids = {h["id"] for h in self.hextech}
         tier = "gold" if self.wave in (5, 15) else "prismatic"
         pool = [
@@ -436,7 +437,7 @@ class BrotatoSimEnv:
         discarded: set[str] = set()
         rerolls_left = 9
         for _step in range(12):
-            bs = self.build_state(next_wave=self.wave)
+            bs = self.build_state(state_wave=state_wave, next_wave=next_wave if next_wave is not None else self.wave)
             offers = [
                 {
                     "index": i,
@@ -487,14 +488,14 @@ class BrotatoSimEnv:
             )
             return
 
-    def _run_upgrades(self, policy: Any) -> None:
+    def _run_upgrades(self, policy: Any, *, shop_wave: int) -> None:
         while self.pending_level_ups > 0:
             self.pending_level_ups -= 1
             stats = self._effective_stats()
             luck = stats.get("stat_luck", 0.0)
             rerolls_used = 0
             for _step in range(4):
-                tier = _sample_tier(self.rng, self.wave + 1, luck)
+                tier = _sample_tier(self.rng, shop_wave + 1, luck)
                 pool = self.db.upgrades_by_tier[tier] or self.db.upgrades_by_tier[0]
                 chosen_ups = self.rng.sample(pool, k=min(4, len(pool))) if pool else []
                 if not chosen_ups:
@@ -510,8 +511,8 @@ class BrotatoSimEnv:
                     }
                     for i, u in enumerate(chosen_ups)
                 ]
-                reroll_price = max(1, (self.wave // 2) + 1) + rerolls_used * max(1, self.wave // 2)
-                bs = self.build_state(next_wave=self.wave)
+                reroll_price = max(1, (shop_wave // 2) + 1) + rerolls_used * max(1, shop_wave // 2)
+                bs = self.build_state(state_wave=shop_wave, next_wave=self.wave)
                 req = {
                     "type": "decide_upgrade",
                     "req_id": self._next_req(),
@@ -544,12 +545,12 @@ class BrotatoSimEnv:
                 self._apply_effects(offers[idx]["effects"])
                 break
 
-    def _run_crates(self, policy: Any) -> None:
+    def _run_crates(self, policy: Any, *, shop_wave: int) -> None:
         stats = self._effective_stats()
         luck = stats.get("stat_luck", 0.0)
         while self.pending_crates > 0:
             self.pending_crates -= 1
-            tier = _sample_tier(self.rng, self.wave, luck)
+            tier = _sample_tier(self.rng, shop_wave, luck)
             pool = [
                 it for it in (self.db.items_by_tier[tier] or self.db.items_by_tier[0])
                 if it["id"] not in self.banned_items
@@ -558,8 +559,8 @@ class BrotatoSimEnv:
             if not pool:
                 continue
             it = self.rng.choice(pool)
-            recycle_gold = max(2, int(round(_shop_price(it["price"], self.wave, self.inflation_pct, 0.0) * 0.25)))
-            bs = self.build_state(next_wave=self.wave)
+            recycle_gold = max(2, int(round(_shop_price(it["price"], shop_wave, self.inflation_pct, 0.0) * 0.25)))
+            bs = self.build_state(state_wave=shop_wave, next_wave=self.wave)
             item_dict = {
                 "kind": "item",
                 "id": it["id"],
@@ -594,7 +595,7 @@ class BrotatoSimEnv:
             else:
                 self.gold += recycle_gold
 
-    def _roll_shop_offers(self, count: int) -> list[dict[str, Any]]:
+    def _roll_shop_offers(self, count: int, *, shop_wave: int) -> list[dict[str, Any]]:
         stats = self._effective_stats()
         luck = stats.get("stat_luck", 0.0)
         price_stat = stats.get("stat_items_price", 0.0)
@@ -602,11 +603,12 @@ class BrotatoSimEnv:
         held_sets = {s for w in self.weapons for s in w.get("sets", [])}
         offers: list[dict[str, Any]] = []
         used_ids: set[str] = set()
+        weapon_prob = 0.45 if shop_wave <= 5 else 0.35
 
         for slot in range(count):
-            force_weapon = (self.wave <= 2 and slot < 2) or (self.weapon_slots > 0 and len(self.weapons) == 0 and slot == 0)
-            is_weapon = force_weapon or (self.weapon_slots > 0 and self.rng.random() < 0.35)
-            tier = _sample_tier(self.rng, self.wave, luck)
+            force_weapon = (shop_wave <= 2 and slot < 2) or (self.weapon_slots > 0 and len(self.weapons) == 0 and slot == 0)
+            is_weapon = force_weapon or (self.weapon_slots > 0 and self.rng.random() < weapon_prob)
+            tier = _sample_tier(self.rng, shop_wave, luck)
             if is_weapon:
                 pool = self.db.weapons_by_tier[tier] or self.db.weapons_by_tier[0]
                 if not pool:
@@ -622,7 +624,7 @@ class BrotatoSimEnv:
                         if set_m:
                             pool = set_m
                     w = self.rng.choice(pool)
-                    price = _shop_price(w["price"], self.wave, self.inflation_pct, price_stat)
+                    price = _shop_price(w["price"], shop_wave, self.inflation_pct, price_stat)
                     offers.append(
                         {
                             "kind": "weapon",
@@ -652,7 +654,7 @@ class BrotatoSimEnv:
                 continue
             it = self.rng.choice(pool_it)
             used_ids.add(it["id"])
-            price = _shop_price(it["price"], self.wave, self.inflation_pct, price_stat)
+            price = _shop_price(it["price"], shop_wave, self.inflation_pct, price_stat)
             offers.append(
                 {
                     "kind": "item",
@@ -666,15 +668,15 @@ class BrotatoSimEnv:
             )
         return offers
 
-    def _run_shop(self, policy: Any) -> None:
+    def _run_shop(self, policy: Any, *, shop_wave: int) -> None:
         # Preserve locked offers from previous wave, roll remaining slots up to 4.
         offers = [copy.deepcopy(o) for o in self.locked_offers[:4]]
         self.locked_offers = []
         if len(offers) < 4:
-            offers.extend(self._roll_shop_offers(4 - len(offers)))
+            offers.extend(self._roll_shop_offers(4 - len(offers), shop_wave=shop_wave))
         rerolls_used = 0
-        base_rr = max(1, (self.wave // 2) + 1)
-        inc_rr = max(1, self.wave // 2)
+        base_rr = max(1, (shop_wave // 2) + 1)
+        inc_rr = max(1, shop_wave // 2)
 
         for _step in range(24):
             reroll_price = base_rr + rerolls_used * inc_rr
@@ -689,7 +691,7 @@ class BrotatoSimEnv:
                     od["would_combine"] = False
                     od["can_buy"] = self.gold >= od["price"]
                 formatted.append(od)
-            bs = self.build_state(next_wave=self.wave)
+            bs = self.build_state(state_wave=shop_wave, next_wave=self.wave)
             req = {
                 "type": "decide_shop",
                 "req_id": self._next_req(),
@@ -741,24 +743,28 @@ class BrotatoSimEnv:
                 rerolls_used += 1
                 kept = [o for o in offers if o.get("locked")]
                 needed = max(0, 4 - len(kept))
-                offers = kept + self._roll_shop_offers(needed)
+                offers = kept + self._roll_shop_offers(needed, shop_wave=shop_wave)
                 continue
             break
 
         self.locked_offers = [o for o in offers if o.get("locked")]
-        self.pre_wave_state = self.build_state(next_wave=self.wave)
+        self.pre_wave_state = self.build_state(state_wave=shop_wave, next_wave=self.wave)
 
     def prepare_for_wave(self, policy: Any) -> dict[str, Any]:
         if self.wave == 1 and not self.starting_weapon:
             self.choose_starting_weapon(policy)
-        if self.wave in HEXTECH_WAVES:
-            self._run_hextech(policy)
-        if self.wave >= 2:
-            self._run_crates(policy)
-            self._run_upgrades(policy)
-            self._run_shop(policy)
+        if self.wave == 1:
+            if self.wave in HEXTECH_WAVES:
+                self._run_hextech(policy, state_wave=1, next_wave=1)
+            self.pre_wave_state = self.build_state(state_wave=1, next_wave=1)
         else:
-            self.pre_wave_state = self.build_state(next_wave=1)
+            shop_wave = self.wave - 1
+            self._run_crates(policy, shop_wave=shop_wave)
+            self._run_upgrades(policy, shop_wave=shop_wave)
+            self._run_shop(policy, shop_wave=shop_wave)
+            if self.wave in HEXTECH_WAVES:
+                self._run_hextech(policy, state_wave=shop_wave, next_wave=self.wave)
+                self.pre_wave_state = self.build_state(state_wave=shop_wave, next_wave=self.wave)
         return self.pre_wave_state
 
     def settle_wave(
@@ -783,10 +789,11 @@ class BrotatoSimEnv:
             harv = max(0.0, stats.get("stat_harvesting", 0.0))
             self.gold += int(round(harv))
             xp_gain_mult = max(0.5, 1.0 + stats.get("stat_xp_gain", 0.0) / 100.0)
-            self.xp += int(round(gold_int * xp_gain_mult))
+            self.xp += int(round(gold_int * 1.45 * xp_gain_mult))
             while self.xp >= (self.level + 3) ** 2:
                 self.xp -= (self.level + 3) ** 2
                 self.level += 1
+                self.base_stats["stat_max_hp"] += 1.0
                 self.pending_level_ups += 1
             prof = self.profiles.get(self.danger, w)
             luck_mult = max(0.5, 1.0 + stats.get("stat_luck", 0.0) / 100.0)

@@ -191,7 +191,7 @@ $pyArgs = @(
     '--policy-device', 'cpu',
     '--gpu-resident',
     '--dyna-sim-runs', "$dynaSimRuns",
-    '--dyna-pessimism', '0.50',
+    '--dyna-pessimism', '0.25',
     '--dyna-sim-weight', '0.35',
     '--dyna-wm-refresh', '2',
     '--temp-start', '0.04',

@@ -103,6 +103,29 @@ class TestDynaSim(unittest.TestCase):
         self.assertTrue(env._add_weapon_or_combine("weapon_smg_1"))
         self.assertTrue(any(w["my_id"] == "weapon_smg_2" for w in env.weapons))
 
+        # Check wave index alignment (no off-by-1) and base/level-up HP tracking.
+        env2 = BrotatoSimEnv(
+            run_id="sim-align-test",
+            character_id="character_well_rounded",
+            danger=6,
+            db=self.db,
+            catalog=self.catalog,
+            profiles=self.profiles,
+            rng=random.Random(2),
+        )
+        bs1 = env2.prepare_for_wave(_DummyPolicy())
+        self.assertEqual(bs1["wave"], 1)
+        self.assertEqual(bs1["next_wave"]["wave"], 1)
+        self.assertEqual(bs1["hp_max"], int(round(bs1["stats"]["stat_max_hp"])))
+        hp_before = bs1["stats"]["stat_max_hp"]
+        env2.settle_wave(survived=True, gold_earned=25, damage_taken=1, hits_taken=1)
+        self.assertEqual(env2.wave, 2)
+        bs2 = env2.prepare_for_wave(_DummyPolicy())
+        self.assertEqual(bs2["wave"], 1)
+        self.assertEqual(bs2["next_wave"]["wave"], 2)
+        self.assertGreaterEqual(env2.base_stats["stat_max_hp"], hp_before)
+        self.assertEqual(bs2["hp_max"], int(round(bs2["stats"]["stat_max_hp"])))
+
         with tempfile.TemporaryDirectory() as tmp:
             stats = rollout_simulated_episodes(
                 num_runs=6,
