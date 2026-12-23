@@ -98,6 +98,7 @@ def _ensure_mod_active(
                 "Hakimi-AutoCombat": {
                     "is_active": True,
                     "zip_path": "C:/workshop/content/1942280/2944608034/Hakimi-AutoCombat.zip",
+                    "current_config": "default",
                 },
                 "Untargetable-Hextech": {
                     "is_active": True,
