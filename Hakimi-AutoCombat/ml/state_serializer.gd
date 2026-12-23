@@ -277,8 +277,9 @@ static func serialize_build_state(pi: int = 0, last_wave_info: Dictionary = {}) 
 	var is_elite = false
 	var is_horde = false
 	var is_boss = false
-	if ("elites_spawn" in RunData) and (RunData.elites_spawn is Array):
-		for es in RunData.elites_spawn:
+	var elites_spawn = RunData.get("elites_spawn")
+	if elites_spawn is Array:
+		for es in elites_spawn:
 			if es is Array and es.size() >= 2 and int(es[0]) == next_wave_num:
 				if int(es[1]) == 0:
 					is_elite = true
