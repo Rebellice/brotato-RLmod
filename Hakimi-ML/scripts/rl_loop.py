@@ -181,6 +181,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--replay-dir", dest="replay_dir", default="data_rl/replay")
     parser.add_argument("--seed-dirs", dest="seed_dirs", nargs="*", default=[])
     parser.add_argument("--out-dir", dest="out_dir", default="checkpoints_rl")
+    parser.add_argument(
+        "--init-checkpoint",
+        dest="init_checkpoint",
+        default=None,
+        help="Optional pretrained checkpoint to warm-start initial training when out-dir has no best checkpoint yet",
+    )
     parser.add_argument("--danger", type=int, default=6)
     parser.add_argument("--warmstart-target", dest="warmstart_target", type=int, default=8)
     parser.add_argument("--rounds", type=int, default=3)
