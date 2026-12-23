@@ -389,7 +389,12 @@ def _schedule_for_round(args: argparse.Namespace, round_idx: int, rounds: int) -
     return temp, eps, ucb
 
 
-async def _run_async_pipeline(args: argparse.Namespace) -> list[dict[str, Any]]:
+async def _run_async_pipeline(
+    args: argparse.Namespace,
+    *,
+    initial_history: list[dict[str, Any]] | None = None,
+    skip_warmstart_prep: bool = False,
+) -> list[dict[str, Any]]:
     from brotato_ml.server import HakimiMLServer
 
     replay_dir = Path(args.replay_dir)
@@ -401,59 +406,26 @@ async def _run_async_pipeline(args: argparse.Namespace) -> list[dict[str, Any]]:
     replay_dir.mkdir(parents=True, exist_ok=True)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    # 1) Seed replay buffer cleanly and complete warmstart target if missing.
-    copied = seed_replay_buffer(replay_dir, args.seed_dirs, int(args.danger))
-    if copied:
-        print(f"[async_rl] seeded {copied} matching danger={args.danger} runs", flush=True)
-    completed = count_completed_matching(replay_dir, int(args.danger))
-    needed = max(0, int(args.warmstart_target) - completed)
-    if needed > 0:
-        print(f"[async_rl] warm-start: have {completed}, need {needed} more runs", flush=True)
-        _run_collect(
-            replay_dir=replay_dir,
-            port=int(args.port),
-            time_scale=float(args.time_scale),
-            danger=int(args.danger),
-            mode="collect",
-            max_runs=needed,
-            temperature=1.0,
-            epsilon=0.15,
-            checkpoint=None,
-            wean_alpha=0.0,
-            explore_weapons=True,
-            exe=args.exe,
-            workers=int(args.workers),
-            no_windowed=bool(args.no_windowed),
-            mods_path=args.mods_path,
-            with_audio=bool(args.with_audio),
-            headless_render=bool(args.headless_render),
-            watchdog_sec=float(args.watchdog_sec),
-            launch_steam=bool(args.launch_steam),
-        )
-
-    history: list[dict[str, Any]] = []
+    history: list[dict[str, Any]] = list(initial_history) if initial_history else []
     history_path = out_dir / "rl_history.json"
     best_ckpt = out_dir / "rl_agent_best.pt"
     latest_ckpt = out_dir / "rl_agent_latest.pt"
     summary_path = out_dir / "rl_train_summary.json"
     rounds = max(0, int(args.rounds))
 
-    # 2) Ensure an initial checkpoint exists before persistent actors start.
-    run_initial_gpu_train = False
-    if not best_ckpt.exists():
-        print("[async_rl] no checkpoint found; running initial GPU training before actor launch", flush=True)
-        summary = _train_once(
-            args,
-            replay_dir,
-            out_dir,
-            int(args.warmstart_epochs),
-            getattr(args, "init_checkpoint", None),
+    # Defensive fallback if called directly without run_async_loop().
+    if not skip_warmstart_prep:
+        raise RuntimeError(
+            "_run_async_pipeline must be called via run_async_loop() so warm-start "
+            "collection runs outside the active asyncio event loop."
         )
-        history.append(_round_record(0, "warmstart", summary))
-        _atomic_write_json(history_path, history)
-    else:
+
+    run_initial_gpu_train = False
+    if best_ckpt.exists():
         arch_mismatch = _ckpt_arch_mismatch(best_ckpt, args)
-        run_initial_gpu_train = bool(getattr(args, "train_on_start", False)) or arch_mismatch
+        run_initial_gpu_train = (
+            (not history) and bool(getattr(args, "train_on_start", False))
+        ) or arch_mismatch
         if arch_mismatch:
             print(
                 "[async_rl] existing checkpoint differs from target ensemble/arch; "
@@ -727,11 +699,73 @@ async def _run_async_pipeline(args: argparse.Namespace) -> list[dict[str, Any]]:
 
 
 def run_async_loop(args: argparse.Namespace) -> list[dict[str, Any]]:
+    replay_dir = Path(args.replay_dir)
+    if not replay_dir.is_absolute():
+        replay_dir = (ROOT / replay_dir).resolve()
+    out_dir = Path(args.out_dir)
+    if not out_dir.is_absolute():
+        out_dir = (ROOT / out_dir).resolve()
+    replay_dir.mkdir(parents=True, exist_ok=True)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    history: list[dict[str, Any]] = []
+    history_path = out_dir / "rl_history.json"
+    best_ckpt = out_dir / "rl_agent_best.pt"
+
+    # Run synchronous warm-start collection & initial GPU fit BEFORE creating the asyncio event loop
+    # so start_collect.main() can call asyncio.run() without hitting nested-loop RuntimeError.
     try:
-        return asyncio.run(_run_async_pipeline(args))
+        copied = seed_replay_buffer(replay_dir, args.seed_dirs, int(args.danger))
+        if copied:
+            print(f"[async_rl] seeded {copied} matching danger={args.danger} runs", flush=True)
+        completed = count_completed_matching(replay_dir, int(args.danger))
+        needed = max(0, int(args.warmstart_target) - completed)
+        if needed > 0:
+            print(f"[async_rl] warm-start: have {completed}, need {needed} more runs", flush=True)
+            _run_collect(
+                replay_dir=replay_dir,
+                port=int(args.port),
+                time_scale=float(args.time_scale),
+                danger=int(args.danger),
+                mode="collect",
+                max_runs=needed,
+                temperature=1.0,
+                epsilon=0.15,
+                checkpoint=None,
+                wean_alpha=0.0,
+                explore_weapons=True,
+                exe=args.exe,
+                workers=int(args.workers),
+                no_windowed=bool(args.no_windowed),
+                mods_path=args.mods_path,
+                with_audio=bool(args.with_audio),
+                headless_render=bool(args.headless_render),
+                watchdog_sec=float(args.watchdog_sec),
+                launch_steam=bool(args.launch_steam),
+            )
+
+        if not best_ckpt.exists():
+            print("[async_rl] no checkpoint found; running initial GPU training before actor launch", flush=True)
+            summary = _train_once(
+                args,
+                replay_dir,
+                out_dir,
+                int(args.warmstart_epochs),
+                getattr(args, "init_checkpoint", None),
+            )
+            history.append(_round_record(0, "warmstart", summary))
+            _atomic_write_json(history_path, history)
+
+        return asyncio.run(
+            _run_async_pipeline(
+                args,
+                initial_history=history,
+                skip_warmstart_prep=True,
+            )
+        )
     except KeyboardInterrupt:
         print("\n[async_rl] Stopped by user (Ctrl+C).", flush=True)
-        return []
+        return history
 
 
 def run_loop(args: argparse.Namespace) -> list[dict[str, Any]]:
