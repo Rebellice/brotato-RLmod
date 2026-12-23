@@ -338,6 +338,23 @@ def build_wave_profiles(pck_path: Path = DEFAULT_PCK) -> dict[str, Any]:
                 )
             raw_waves[w] = {"duration": duration, "max_enemies": max_enemies, "groups": groups}
 
+        # 4b. Parse Crash Zone dynamic W20 bosses (invoker, predator) from zone_crash_data.tres
+        crash_boss_stats: list[dict[str, Any]] = []
+        zpath = "res://zones/zone_1_crash/zone_crash_data.tres"
+        if zpath in entries:
+            zexts, zprops = _parse_tres(_read_text(f, entries, zpath))
+            for bp in _parse_ext_list(zprops.get("bosses"), zexts):
+                if bp not in entries:
+                    continue
+                bexts, bprops = _parse_tres(_read_text(f, entries, bp))
+                sc_paths = _parse_ext_list(bprops.get("unit_scene"), bexts)
+                if sc_paths and sc_paths[0] in enemy_by_scene:
+                    crash_boss_stats.append(enemy_by_scene[sc_paths[0]])
+        if not crash_boss_stats:
+            for sp, est in enemy_by_scene.items():
+                if "crash_zone/bosses/" in sp:
+                    crash_boss_stats.append(est)
+
         # 5. Compile per-(danger, wave) profiles for danger 0..9
         profiles: dict[str, dict[str, Any]] = {}
         for danger in range(10):
@@ -413,6 +430,31 @@ def build_wave_profiles(pck_path: Path = DEFAULT_PCK) -> dict[str, Any]:
                         for tt in trigger_times:
                             sec = min(len(per_sec) - 1, max(0, int(tt)))
                             per_sec[sec] += avg_n * g_chance
+
+                # Dynamic W20 boss spawn (double_boss=True spawns 2 bosses on D5/D6+).
+                if w == 20 and crash_boss_stats:
+                    n_bosses = 2.0 if (danger >= 5 and double_boss) else 1.0
+                    n_b = float(len(crash_boss_stats))
+                    for bs in crash_boss_stats:
+                        w_share = n_bosses / n_b
+                        hp_w = max(1.0, (bs["health"] + bs["health_inc"] * (w - 1)) * hp_mult)
+                        dmg_w = max(1.0, (bs["damage"] + bs["damage_inc"] * (w - 1)) * dmg_mult)
+                        spd_w = max(0.0, bs["speed"] * spd_mult)
+                        total_count += w_share
+                        total_hp += w_share * hp_w
+                        gold_pool += w_share * max(0.0, bs["value"])
+                        consumables += w_share * bs["base_drop_chance"]
+                        crates += w_share * bs["item_drop_chance"]
+                        dmg_sum += w_share * dmg_w
+                        spd_sum += w_share * spd_w
+                        kb_sum += w_share * bs["kb_resist"]
+                        spd_pairs.append((spd_w, w_share))
+                        max_hp = max(max_hp, hp_w)
+                        max_dmg = max(max_dmg, dmg_w)
+                        max_spd = max(max_spd, spd_w)
+                        boss_count += w_share
+                        eid = bs["enemy_id"]
+                        enemy_totals[eid] = enemy_totals.get(eid, 0.0) + w_share
 
                 denom = max(total_count, 1e-6)
                 peak_rate = max(per_sec) if per_sec else 0.0

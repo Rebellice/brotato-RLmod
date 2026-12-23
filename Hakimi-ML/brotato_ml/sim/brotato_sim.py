@@ -59,7 +59,38 @@ _MAX_UNIQUE_WEAPONS_FOR_BONUS = 6
 _STAT_KEY_ALIASES: dict[str, str] = {
     "stat_percent_damage": "stat_damage",
     "stat_hp_regeneration": "stat_hp_regen",
+    "items_price": "stat_items_price",
+    "xp_gain": "stat_xp_gain",
+    "pickup_range": "stat_pickup_range",
 }
+
+# Non-stat economy modifiers tracked on BrotatoSimEnv.
+_ECON_MOD_KEYS: frozenset[str] = frozenset(
+    {
+        "free_rerolls",
+        "reroll_price",
+        "recycling_gains",
+        "item_box_recycling_gains",
+        "harvesting_growth",
+        "gain_pct_gold_start_wave",
+        "weapons_price",
+    }
+)
+
+# 5 stats that were 100% null (0.0) in legacy real logs before the state_serializer.gd fix.
+_LEGACY_NULL_STATS: tuple[str, ...] = (
+    "stat_damage",
+    "stat_hp_regen",
+    "stat_items_price",
+    "stat_pickup_range",
+    "stat_xp_gain",
+)
+
+# Hextech round constants from Untargetable-Hextech/core/hextech_service.gd.
+_HEXTECH_REROLLS_PER_ROUND = 9
+_HEXTECH_TIER_EVEN_PCT = 50
+_HEXTECH_TIER_STEP_PCT = 10
+_HEXTECH_REROLL_UPGRADE_CHANCE = 0.01
 
 # Empirically calibrated ratio converting wave_profiles total consumables -> item crates.
 _CRATE_DROP_FACTOR = 0.09
@@ -74,11 +105,17 @@ class EconomyDB:
         self.items: dict[str, dict[str, Any]] = dict(payload.get("items", {}))
         self.upgrades: dict[str, dict[str, Any]] = dict(payload.get("upgrades", {}))
         self.characters: dict[str, dict[str, Any]] = dict(payload.get("characters", {}))
+        self.item_groups: dict[str, list[str]] = {
+            str(k): list(v) for k, v in dict(payload.get("item_groups", {})).items()
+        }
+        self.hextech_static_effects: dict[str, Any] = dict(payload.get("hextech_static_effects", {}))
 
-        # Index shop-eligible non-cursed pools by tier (0..3).
+        # Index shop-eligible non-cursed lootable pools by tier (0..3).
         self.weapons_by_tier: dict[int, list[dict[str, Any]]] = {t: [] for t in range(4)}
         for w in self.weapons.values():
             if w.get("is_cursed") or w.get("is_meca") or w.get("is_mutant"):
+                continue
+            if not w.get("can_be_looted", True):
                 continue
             t = int(w.get("tier", 0))
             if 0 <= t <= 3:
@@ -86,7 +123,9 @@ class EconomyDB:
 
         self.items_by_tier: dict[int, list[dict[str, Any]]] = {t: [] for t in range(4)}
         for it in self.items.values():
-            if it.get("is_cursed"):
+            if it.get("is_cursed") or it.get("is_meca") or it.get("is_mutant"):
+                continue
+            if not it.get("can_be_looted", True) or int(it.get("max_nb", -1)) == 0:
                 continue
             t = int(it.get("tier", 0))
             if 0 <= t <= 3:
@@ -123,6 +162,7 @@ class WorldModelCombatOracle:
             self.device = torch.device("cpu") if (dev.type == "cuda" and not torch.cuda.is_available()) else dev
 
         ckpt = torch.load(str(checkpoint_path), map_location="cpu", weights_only=False)
+        self.has_fixed_5_stats = bool(ckpt.get("has_fixed_5_stats", False))
         kw = dict(ckpt["model_kwargs"])
         state_dicts = ckpt.get("ensemble_state_dicts")
         if not state_dicts:
@@ -149,15 +189,23 @@ class WorldModelCombatOracle:
             return {"p_mean": empty, "p_std": empty, "gold_mean": empty, "dmg_mean": empty, "hits_mean": empty}
         packed = []
         for st, w in zip(pre_states, waves):
+            q_state = st
+            if not self.has_fixed_5_stats and isinstance(st.get("stats"), Mapping):
+                # Align inputs with legacy real logs where these 5 keys were always null/0.0.
+                q_state = dict(st)
+                st_stats = dict(st["stats"])
+                for lk in _LEGACY_NULL_STATS:
+                    st_stats[lk] = 0.0
+                q_state["stats"] = st_stats
             packed.append(
                 {
-                    "build_feats": encode_build_state(st, catalog),
+                    "build_feats": encode_build_state(q_state, catalog),
                     "wave_physics": encode_wave_matchup_features(
-                        st, profiles, target_wave=int(w), target_danger=int(danger)
+                        q_state, profiles, target_wave=int(w), target_danger=int(danger)
                     ),
                     "gold_ceiling": np.float32(
                         expected_wave_gold_ceiling(
-                            st, profiles, target_wave=int(w), target_danger=int(danger)
+                            q_state, profiles, target_wave=int(w), target_danger=int(danger)
                         )
                     ),
                     "survived": np.float32(1.0),
@@ -204,27 +252,55 @@ def _sample_tier(rng: random.Random, wave: int, luck: float, min_tier: int = 0) 
     return max(int(min_tier), min(3, tier))
 
 
-def _shop_price(base_value: int, wave: int, inflation_pct: float, price_stat: float) -> int:
+def _shop_price(
+    base_value: int,
+    wave: int,
+    inflation_pct: float,
+    price_stat: float,
+    *,
+    is_weapon: bool = False,
+    weapons_price: float = 0.0,
+) -> int:
     """Exact ItemService.get_value(wave, base_value, ...) from Brotato.pck."""
     base_inflation = (1.0 + float(inflation_pct) / 100.0) / 10.0
+    val_after_wep = float(base_value) * (1.0 + float(weapons_price) / 100.0) if is_weapon else float(base_value)
     price_factor = max(0.25, 1.0 + float(price_stat) / 100.0)
-    raw = (float(base_value) + float(wave) + float(base_value) * float(wave) * base_inflation) * price_factor
+    raw = (val_after_wep + float(wave) + val_after_wep * float(wave) * base_inflation) * price_factor
     return max(1, int(raw))
 
 
-def _reroll_price(wave: int, reroll_count: int) -> int:
+def _reroll_price(wave: int, reroll_count: int, reroll_price_mod: float = 0.0) -> int:
     """Exact ItemService.get_reroll_price(wave, reroll_count) from Brotato.pck."""
     delta = max(1, int(0.4 * float(wave)))
     normal_price = int(float(wave) * 0.75) + delta + delta * int(reroll_count)
+    if abs(float(reroll_price_mod)) > 1e-9:
+        factor = max(0.1, 1.0 + float(reroll_price_mod) / 100.0)
+        return max(1, int(math.ceil(normal_price * factor)))
     return max(1, normal_price)
 
 
-def _recycle_value(base_value: int, wave: int, inflation_pct: float, price_stat: float) -> int:
-    """Exact ItemService.get_recycling_value(wave, from_value, ...) from Brotato.pck."""
+def _recycle_value(
+    base_value: int,
+    wave: int,
+    inflation_pct: float,
+    price_stat: float,
+    *,
+    recycling_gains: float = 0.0,
+    item_box_bonus: float = 0.0,
+    is_weapon: bool = False,
+    weapons_price: float = 0.0,
+) -> int:
+    """Exact ItemService.get_item_box_recycling_value / get_recycling_value from Brotato.pck."""
     if int(base_value) == 1:
         return 1
-    shop_val = _shop_price(base_value, wave, inflation_pct, price_stat)
-    return min(shop_val, max(1, int(shop_val * 0.25)))
+    shop_val = _shop_price(
+        base_value, wave, inflation_pct, price_stat, is_weapon=is_weapon, weapons_price=weapons_price
+    )
+    pct = max(0.01, min(1.0, 0.25 + float(recycling_gains) / 100.0))
+    val = min(shop_val, max(1, int(shop_val * pct)))
+    if abs(float(item_box_bonus)) > 1e-9:
+        val = max(1, int(val * (1.0 + float(item_box_bonus) / 100.0)))
+    return val
 
 
 def _sample_poisson(rng: random.Random, lam: float, max_val: int = 3) -> int:
@@ -266,19 +342,50 @@ class BrotatoSimEnv:
 
         char_info = db.characters.get(character_id, {})
         self.weapon_slots = int(char_info.get("weapon_slots", 6))
-        self.banned_items = set(char_info.get("banned_items", []))
+        self.extra_starting_weapons = int(char_info.get("extra_starting_weapon_choices", 0))
+        self.wanted_tags: set[str] = set(char_info.get("wanted_tags", []))
+        self.banned_upgrades: set[str] = set(char_info.get("banned_upgrades", []))
+        self.banned_items: set[str] = set(char_info.get("banned_items", []))
+        for grp in char_info.get("banned_item_groups", []):
+            self.banned_items.update(db.item_groups.get(grp, []))
+        self.stat_gain_mods: dict[str, float] = {
+            _STAT_KEY_ALIASES.get(str(k), str(k)): float(v)
+            for k, v in dict(char_info.get("stat_gain_mods", {})).items()
+        }
         self.inflation_pct = 10.0 if danger >= 6 else 0.0
+
+        # Exact RunData.init_elites_spawn sampling on D4+.
+        self.elite_waves: set[int] = set()
+        self.horde_waves: set[int] = set()
+        if self.danger >= 4:
+            horde_chance = 0.40
+            if character_id in ("character_jack", "character_gangster"):
+                horde_chance = 0.0
+            elif character_id == "character_ogre":
+                horde_chance = 1.0
+            w1 = rng.choice((11, 12))
+            (self.horde_waves if rng.random() < horde_chance else self.elite_waves).add(w1)
+            w2 = rng.choice((14, 15))
+            (self.horde_waves if rng.random() < horde_chance else self.elite_waves).add(w2)
+            w3 = rng.choice((17, 18))
+            self.elite_waves.add(w3)
 
         self.wave = 1
         self.gold = 30
         self.level = 0
         self.xp = 0.0
         self.pending_level_ups: list[int] = []
-        self.pending_crates = 0
+        self.pending_crates: list[int | None] = []
         self.done = False
         self.won = False
         self.truncated = False
         self.req_id = 0
+
+        # Cumulative Hextech state per Untargetable-Hextech/core/hextech_service.gd.
+        self.hextech_rerolls = 0
+        self.hextech_prismatic_bias = 0
+
+        self.econ_mods: dict[str, float] = {k: 0.0 for k in _ECON_MOD_KEYS}
 
         self.base_stats: dict[str, float] = {
             "stat_max_hp": 10.0,
@@ -302,18 +409,24 @@ class BrotatoSimEnv:
             "stat_items_price": 0.0,
             "stat_curse": 0.0,
         }
-        for k, v in char_info.get("effects", []):
-            if k in self.base_stats:
-                self.base_stats[k] += float(v)
 
         self.weapons: list[dict[str, Any]] = []
         self.items: Counter[str] = Counter()
+        self.items[self.character_id] = 1
         self.hextech: list[dict[str, Any]] = []
         self.locked_offers: list[dict[str, Any]] = []
         self.last_wave_info: dict[str, float] = {"damage_taken": 0.0, "hits_taken": 0.0, "gold_earned": 0.0}
         self.records: list[dict[str, Any]] = []
         self.pre_wave_state: dict[str, Any] = {}
         self.starting_weapon: str = ""
+
+        # Apply character starting effects (using aliases!) & starting_items (e.g., Mage snake+sausage).
+        self._apply_effects(char_info.get("effects", []))
+        for si_id in char_info.get("starting_items", []):
+            it_def = db.items.get(si_id)
+            self.items[si_id] += 1
+            if it_def:
+                self._apply_effects(it_def.get("effects", []))
 
     def _next_req(self) -> int:
         self.req_id += 1
@@ -326,14 +439,28 @@ class BrotatoSimEnv:
                 if raw_k == "stat_all":
                     # weapon_blowgun's stat_all is enemy_percent_damage_taken (debuff).
                     continue
+                if raw_k in self.econ_mods:
+                    self.econ_mods[raw_k] += v
+                    continue
                 k = _STAT_KEY_ALIASES.get(raw_k, raw_k)
                 if k in self.base_stats:
                     self.base_stats[k] += v
 
     def _effective_stats(self) -> dict[str, float]:
         eff = dict(self.base_stats)
+        # Apply weapon effects dynamically (prevents combine duplication!).
         set_counts: Counter[str] = Counter()
         for w in self.weapons:
+            wdef = self.db.weapons.get(w["my_id"])
+            if wdef:
+                for pair in wdef.get("effects", []):
+                    if len(pair) >= 2:
+                        raw_k, v = str(pair[0]), float(pair[1])
+                        if raw_k == "stat_all":
+                            continue
+                        k = _STAT_KEY_ALIASES.get(raw_k, raw_k)
+                        if k in eff:
+                            eff[k] += v
             for s in w.get("sets", []):
                 set_counts[s] += 1
         for sid, cnt in set_counts.items():
@@ -344,16 +471,22 @@ class BrotatoSimEnv:
                 continue
             bmap = s_info.get("bonuses", {})
             key = str(min(6, cnt))
-            for k, v in bmap.get(key, []):
-                if k in eff:
-                    eff[k] += float(v)
+            for pair in bmap.get(key, []):
+                if len(pair) >= 2:
+                    raw_k, v = str(pair[0]), float(pair[1])
+                    k = _STAT_KEY_ALIASES.get(raw_k, raw_k)
+                    if k in eff:
+                        eff[k] += v
+        # Apply character stat_gains_modification_effect unconditionally (matches run_data.gdc:2000-2009).
+        for stat_k, mod_pct in self.stat_gain_mods.items():
+            if stat_k in eff:
+                eff[stat_k] = eff[stat_k] * max(0.0, 1.0 + float(mod_pct) / 100.0)
         return eff
 
     def build_state(self, *, state_wave: int | None = None, next_wave: int | None = None) -> dict[str, Any]:
         stats = self._effective_stats()
         sw = int(state_wave if state_wave is not None else self.wave)
         nw = int(next_wave if next_wave is not None else self.wave)
-        prof = self.profiles.get(self.danger, nw)
         hp_max = max(1, int(round(stats.get("stat_max_hp", 10.0))))
         return {
             "character_id": self.character_id,
@@ -369,9 +502,9 @@ class BrotatoSimEnv:
             "hextech": [copy.deepcopy(h) for h in self.hextech],
             "next_wave": {
                 "wave": nw,
-                "is_boss": bool(prof.get("has_boss", False)),
-                "is_elite": nw in (11, 12, 14, 15, 17, 18),
-                "is_horde": float(prof.get("expected_enemy_count", 0.0)) >= 180.0,
+                "is_boss": bool(nw > 0 and nw % 20 == 0),
+                "is_elite": bool(nw in self.elite_waves),
+                "is_horde": bool(nw in self.horde_waves),
             },
             "last_wave": dict(self.last_wave_info),
         }
@@ -388,7 +521,6 @@ class BrotatoSimEnv:
             "cooldown": float(w["cooldown"]),
             "range": float(w["range"]),
             "scaling": copy.deepcopy(w.get("scaling", [])),
-            "effects": copy.deepcopy(w.get("effects", [])),
         }
 
     def _add_weapon_or_combine(self, my_id: str) -> bool:
@@ -398,13 +530,11 @@ class BrotatoSimEnv:
         upg = str(wdef.get("upgrades_into", "") or "")
         if len(self.weapons) < self.weapon_slots:
             self.weapons.append(self._make_weapon_instance(my_id))
-            self._apply_effects(wdef.get("effects", []))
             return True
         if upg:
             for idx, held in enumerate(self.weapons):
                 if held["my_id"] == my_id:
                     self.weapons[idx] = self._make_weapon_instance(upg)
-                    self._apply_effects(self.db.weapons[upg].get("effects", []))
                     return True
         return False
 
@@ -425,7 +555,7 @@ class BrotatoSimEnv:
         if not sw_ids:
             sw_ids = [w["id"] for w in self.db.weapons_by_tier[0][:8]]
         options = []
-        for idx, wid in enumerate(sw_ids[:8]):
+        for idx, wid in enumerate(sw_ids):
             wd = self.db.weapons[wid]
             options.append(
                 {
@@ -453,7 +583,8 @@ class BrotatoSimEnv:
         picked = max(0, min(len(options) - 1, picked))
         chosen_id = options[picked]["id"]
         self.starting_weapon = chosen_id
-        self._add_weapon_or_combine(chosen_id)
+        for _ in range(1 + max(0, self.extra_starting_weapons)):
+            self._add_weapon_or_combine(chosen_id)
         self.records.append(
             {
                 "type": "decide_menu",
@@ -483,19 +614,27 @@ class BrotatoSimEnv:
 
     def _run_hextech(self, policy: Any, *, state_wave: int | None = None, next_wave: int | None = None) -> None:
         held_ids = {h["id"] for h in self.hextech}
-        tier = "gold" if self.wave in (5, 15) else "prismatic"
-        pool = [
+        # Exact Untargetable-Hextech/core/hextech_service.gd roll_tier_for_round + cumulative rerolls.
+        self.hextech_rerolls += _HEXTECH_REROLLS_PER_ROUND
+        p_chance = max(0, min(100, _HEXTECH_TIER_EVEN_PCT + self.hextech_prismatic_bias))
+        tier = "prismatic" if (self.rng.random() * 100.0 < float(p_chance)) else "gold"
+        gold_pool = [
             a for a in self.catalog.augments
-            if str(a.get("tier", "gold")).lower() == tier and str(a.get("id", "")) not in held_ids
+            if str(a.get("tier", "gold")).lower() == "gold" and str(a.get("id", "")) not in held_ids
         ]
+        pris_pool = [
+            a for a in self.catalog.augments
+            if str(a.get("tier", "gold")).lower() == "prismatic" and str(a.get("id", "")) not in held_ids
+        ]
+        pool = pris_pool if tier == "prismatic" else gold_pool
         if len(pool) < 3:
             pool = [a for a in self.catalog.augments if str(a.get("id", "")) not in held_ids]
         if not pool:
             return
         drawn = self.rng.sample(pool, k=min(3, len(pool)))
         discarded: set[str] = set()
-        rerolls_left = 9
-        for _step in range(12):
+        max_steps = self.hextech_rerolls + 3
+        for _step in range(max_steps):
             bs = self.build_state(state_wave=state_wave, next_wave=next_wave if next_wave is not None else self.wave)
             offers = [
                 {
@@ -503,7 +642,7 @@ class BrotatoSimEnv:
                     "id": str(a.get("id", "")),
                     "tier": str(a.get("tier", tier)).lower(),
                     "can_pick": True,
-                    "can_reroll": rerolls_left > 0,
+                    "can_reroll": self.hextech_rerolls > 0,
                 }
                 for i, a in enumerate(drawn)
             ]
@@ -513,7 +652,7 @@ class BrotatoSimEnv:
                 "run_id": self.run_id,
                 "build_state": bs,
                 "tier": tier,
-                "rerolls_left": rerolls_left,
+                "rerolls_left": self.hextech_rerolls,
                 "offers": offers,
             }
             resp = policy.decide_hextech(req)
@@ -532,30 +671,67 @@ class BrotatoSimEnv:
             )
             act = str(resp.get("action", "pick"))
             idx = int(resp.get("index", 0))
-            if act == "reroll" and rerolls_left > 0 and 0 <= idx < len(drawn):
-                rerolls_left -= 1
-                discarded.add(str(drawn[idx].get("id", "")))
+            if act == "reroll" and self.hextech_rerolls > 0 and 0 <= idx < len(drawn):
+                self.hextech_rerolls -= 1
+                old_card = drawn[idx]
+                old_tier = str(old_card.get("tier", tier)).lower()
+                discarded.add(str(old_card.get("id", "")))
                 cur_ids = {str(x.get("id", "")) for x in drawn}
-                repl_pool = [a for a in pool if str(a.get("id", "")) not in cur_ids and str(a.get("id", "")) not in discarded]
+                # Exact 1% gold -> prismatic reroll upgrade chance.
+                target_pool = pool
+                if old_tier == "gold" and self.rng.random() < _HEXTECH_REROLL_UPGRADE_CHANCE and pris_pool:
+                    target_pool = pris_pool
+                repl_pool = [
+                    a for a in target_pool
+                    if str(a.get("id", "")) not in cur_ids and str(a.get("id", "")) not in discarded
+                ]
+                if not repl_pool and target_pool is not pool:
+                    repl_pool = [
+                        a for a in pool
+                        if str(a.get("id", "")) not in cur_ids and str(a.get("id", "")) not in discarded
+                    ]
                 if repl_pool:
                     drawn[idx] = self.rng.choice(repl_pool)
                 continue
             pick_idx = max(0, min(len(drawn) - 1, idx if idx >= 0 else 0))
             chosen_aug = drawn[pick_idx]
-            self.hextech.append(
-                {"id": str(chosen_aug.get("id", "")), "tier": str(chosen_aug.get("tier", tier)).lower(), "stacks": 1}
+            chosen_id = str(chosen_aug.get("id", ""))
+            chosen_tier = str(chosen_aug.get("tier", tier)).lower()
+            self.hextech.append({"id": chosen_id, "tier": chosen_tier, "stacks": 1})
+            # Exact _note_picked_tier bias update from hextech_service.gd:2966-2975.
+            if chosen_tier == "gold":
+                self.hextech_prismatic_bias = (
+                    self.hextech_prismatic_bias + _HEXTECH_TIER_STEP_PCT
+                    if self.hextech_prismatic_bias > 0
+                    else _HEXTECH_TIER_STEP_PCT
+                )
+            elif chosen_tier == "prismatic":
+                self.hextech_prismatic_bias = (
+                    self.hextech_prismatic_bias - _HEXTECH_TIER_STEP_PCT
+                    if self.hextech_prismatic_bias < 0
+                    else -_HEXTECH_TIER_STEP_PCT
+                )
+            self.hextech_prismatic_bias = max(
+                -_HEXTECH_TIER_EVEN_PCT, min(_HEXTECH_TIER_EVEN_PCT, self.hextech_prismatic_bias)
             )
+            static_eff = self.db.hextech_static_effects.get(chosen_id)
+            if isinstance(static_eff, Mapping):
+                if static_eff.get("gold"):
+                    self.gold += int(static_eff["gold"])
+                if static_eff.get("stats"):
+                    self._apply_effects(static_eff["stats"])
             return
 
     def _run_upgrades(self, policy: Any, *, shop_wave: int) -> None:
+        # Exact UpgradesUIPlayerContainer: _reroll_count and _old_upgrades persist across all level-ups in a wave!
+        rerolls_used = 0
+        old_families: set[str] = set()
+        reroll_price_mod = self.econ_mods.get("reroll_price", 0.0)
         while self.pending_level_ups:
             lvl = self.pending_level_ups.pop(0)
             stats = self._effective_stats()
             luck = stats.get("stat_luck", 0.0)
-            rerolls_used = 0
-            old_ids: set[str] = set()
-            for _step in range(4):
-                # Exact ItemService.get_upgrade_data(level) tier milestones.
+            for _step in range(24):
                 chosen_ups: list[dict[str, Any]] = []
                 used_families: set[str] = set()
                 for _slot in range(4):
@@ -567,18 +743,21 @@ class BrotatoSimEnv:
                         tier = 3
                     else:
                         tier = _sample_tier(self.rng, lvl, luck)
-                    pool = self.db.upgrades_by_tier[tier] or self.db.upgrades_by_tier[0]
+                    pool = [
+                        u for u in (self.db.upgrades_by_tier[tier] or self.db.upgrades_by_tier[0])
+                        if str(u.get("upgrade_id") or u["id"].rsplit("_", 1)[0]) not in self.banned_upgrades
+                    ]
+                    if not pool:
+                        pool = self.db.upgrades_by_tier[tier] or self.db.upgrades_by_tier[0]
                     if not pool:
                         continue
                     picked_u = self.rng.choice(pool)
                     for _try in range(50):
-                        uid = str(picked_u["id"])
-                        ufam = str(picked_u.get("upgrade_id") or uid.rsplit("_", 1)[0])
-                        if ufam not in used_families and uid not in old_ids:
+                        ufam = str(picked_u.get("upgrade_id") or picked_u["id"].rsplit("_", 1)[0])
+                        if ufam not in used_families and ufam not in old_families:
                             break
                         picked_u = self.rng.choice(pool)
-                    uid = str(picked_u["id"])
-                    ufam = str(picked_u.get("upgrade_id") or uid.rsplit("_", 1)[0])
+                    ufam = str(picked_u.get("upgrade_id") or picked_u["id"].rsplit("_", 1)[0])
                     used_families.add(ufam)
                     chosen_ups.append(picked_u)
                 if not chosen_ups:
@@ -593,7 +772,7 @@ class BrotatoSimEnv:
                     }
                     for i, u in enumerate(chosen_ups)
                 ]
-                reroll_price = _reroll_price(shop_wave, rerolls_used)
+                reroll_price = _reroll_price(shop_wave, rerolls_used, reroll_price_mod)
                 bs = self.build_state(state_wave=shop_wave, next_wave=self.wave)
                 req = {
                     "type": "decide_upgrade",
@@ -601,7 +780,7 @@ class BrotatoSimEnv:
                     "run_id": self.run_id,
                     "build_state": bs,
                     "reroll_price": reroll_price,
-                    "can_reroll": self.gold >= reroll_price and rerolls_used < 3,
+                    "can_reroll": self.gold >= reroll_price,
                     "offers": offers,
                 }
                 resp = policy.decide_upgrade(req)
@@ -619,10 +798,10 @@ class BrotatoSimEnv:
                     }
                 )
                 act = str(resp.get("action", "pick"))
+                old_families = set(used_families)
                 if act == "reroll" and req["can_reroll"]:
                     self.gold -= reroll_price
                     rerolls_used += 1
-                    old_ids.update(str(u["id"]) for u in chosen_ups)
                     continue
                 idx = max(0, min(len(offers) - 1, int(resp.get("index", 0))))
                 self._apply_effects(offers[idx]["effects"])
@@ -632,18 +811,30 @@ class BrotatoSimEnv:
         stats = self._effective_stats()
         luck = stats.get("stat_luck", 0.0)
         price_stat = stats.get("stat_items_price", 0.0)
-        while self.pending_crates > 0:
-            self.pending_crates -= 1
-            tier = _sample_tier(self.rng, shop_wave, luck)
+        rec_gains = self.econ_mods.get("recycling_gains", 0.0)
+        box_bonus = self.econ_mods.get("item_box_recycling_gains", 0.0)
+        locked_item_counts: Counter[str] = Counter(
+            o["id"] for o in self.locked_offers if o.get("kind") == "item"
+        )
+        while self.pending_crates:
+            fixed_tier = self.pending_crates.pop(0)
+            tier = int(fixed_tier) if fixed_tier is not None else _sample_tier(self.rng, shop_wave, luck)
             pool = [
                 it for it in (self.db.items_by_tier[tier] or self.db.items_by_tier[0])
                 if it["id"] not in self.banned_items
-                and (it["max_nb"] < 0 or self.items[it["id"]] < it["max_nb"])
+                and (it["max_nb"] < 0 or (self.items[it["id"]] + locked_item_counts[it["id"]]) < it["max_nb"])
             ]
             if not pool:
                 continue
             it = self.rng.choice(pool)
-            recycle_gold = _recycle_value(it["price"], shop_wave, self.inflation_pct, price_stat)
+            recycle_gold = _recycle_value(
+                it["price"],
+                shop_wave,
+                self.inflation_pct,
+                price_stat,
+                recycling_gains=rec_gains,
+                item_box_bonus=box_bonus,
+            )
             bs = self.build_state(state_wave=shop_wave, next_wave=self.wave)
             item_dict = {
                 "kind": "item",
@@ -684,11 +875,14 @@ class BrotatoSimEnv:
         *,
         shop_wave: int,
         locked_weapon_count: int = 0,
+        excluded_ids: set[str] | None = None,
+        locked_item_counts: Counter[str] | None = None,
     ) -> list[dict[str, Any]]:
         """Exact ItemService.get_player_shop_items & affinity rules from Brotato.pck."""
         stats = self._effective_stats()
         luck = stats.get("stat_luck", 0.0)
         price_stat = stats.get("stat_items_price", 0.0)
+        weapons_price = self.econ_mods.get("weapons_price", 0.0)
         held_wids = {w["weapon_id"] for w in self.weapons}
         held_sets = {s for w in self.weapons for s in w.get("sets", [])}
         nb_unique = min(len(held_wids), _MAX_UNIQUE_WEAPONS_FOR_BONUS)
@@ -705,7 +899,8 @@ class BrotatoSimEnv:
             nb_guaranteed = 0
 
         offers: list[dict[str, Any]] = []
-        used_ids: set[str] = set()
+        used_ids: set[str] = set(excluded_ids) if excluded_ids else set()
+        locked_cnts = locked_item_counts if locked_item_counts is not None else Counter()
         nb_weapons_added = 0
 
         for _slot in range(count):
@@ -721,7 +916,8 @@ class BrotatoSimEnv:
 
             tier = _sample_tier(self.rng, shop_wave, luck)
             if is_weapon:
-                pool = self.db.weapons_by_tier[tier] or self.db.weapons_by_tier[0]
+                base_pool = self.db.weapons_by_tier[tier] or self.db.weapons_by_tier[0]
+                pool = [w for w in base_pool if w["id"] not in used_ids] or list(base_pool)
                 if not pool:
                     is_weapon = False
                 else:
@@ -738,8 +934,17 @@ class BrotatoSimEnv:
                         ]
                         if set_m:
                             pool = set_m
+                    elif held_wids:
+                        # Exact ItemService._get_rand_item_for_wave else branch: exclude held weapon_ids.
+                        other = [w for w in pool if w["weapon_id"] not in held_wids]
+                        if other:
+                            pool = other
                     w = self.rng.choice(pool)
-                    price = _shop_price(w["price"], shop_wave, self.inflation_pct, price_stat)
+                    used_ids.add(w["id"])
+                    price = _shop_price(
+                        w["price"], shop_wave, self.inflation_pct, price_stat,
+                        is_weapon=True, weapons_price=weapons_price,
+                    )
                     offers.append(
                         {
                             "kind": "weapon",
@@ -753,6 +958,8 @@ class BrotatoSimEnv:
                             "range": float(w["range"]),
                             "scaling": copy.deepcopy(w.get("scaling", [])),
                             "effects": copy.deepcopy(w.get("effects", [])),
+                            "base_value": int(w["price"]),
+                            "wave_value": int(shop_wave),
                             "price": price,
                             "locked": False,
                         }
@@ -762,10 +969,21 @@ class BrotatoSimEnv:
                 it for it in (self.db.items_by_tier[tier] or self.db.items_by_tier[0])
                 if it["id"] not in self.banned_items
                 and it["id"] not in used_ids
-                and (it["max_nb"] < 0 or self.items[it["id"]] < it["max_nb"])
+                and (it["max_nb"] < 0 or (self.items[it["id"]] + locked_cnts[it["id"]]) < it["max_nb"])
             ]
             if not pool_it:
+                pool_it = [
+                    it for it in self.db.items_by_tier[0]
+                    if it["id"] not in self.banned_items
+                    and it["id"] not in used_ids
+                    and (it["max_nb"] < 0 or (self.items[it["id"]] + locked_cnts[it["id"]]) < it["max_nb"])
+                ]
+            if not pool_it:
                 continue
+            if self.wanted_tags and self.rng.random() < 0.05:
+                tagged = [it for it in pool_it if any(t in self.wanted_tags for t in it.get("tags", []))]
+                if tagged:
+                    pool_it = tagged
             it = self.rng.choice(pool_it)
             used_ids.add(it["id"])
             price = _shop_price(it["price"], shop_wave, self.inflation_pct, price_stat)
@@ -774,6 +992,8 @@ class BrotatoSimEnv:
                     "kind": "item",
                     "id": it["id"],
                     "tier": int(it["tier"]),
+                    "base_value": int(it["price"]),
+                    "wave_value": int(shop_wave),
                     "price": price,
                     "locked": False,
                     "effects": copy.deepcopy(it.get("effects", [])),
@@ -781,25 +1001,53 @@ class BrotatoSimEnv:
             )
         return offers
 
+    def _refresh_offer_prices(self, offers: list[dict[str, Any]]) -> None:
+        stats = self._effective_stats()
+        price_stat = stats.get("stat_items_price", 0.0)
+        weapons_price = self.econ_mods.get("weapons_price", 0.0)
+        for o in offers:
+            bv = int(o.get("base_value", o.get("price", 1)))
+            wv = int(o.get("wave_value", self.wave))
+            o["price"] = _shop_price(
+                bv, wv, self.inflation_pct, price_stat,
+                is_weapon=(o.get("kind") == "weapon"),
+                weapons_price=weapons_price,
+            )
+
     def _run_shop(self, policy: Any, *, shop_wave: int) -> None:
         # Preserve locked offers from previous wave, roll remaining slots up to 4.
         offers = [copy.deepcopy(o) for o in self.locked_offers[:4]]
         self.locked_offers = []
         if len(offers) < 4:
             locked_weps = sum(1 for o in offers if o.get("kind") == "weapon")
+            locked_ids = {o["id"] for o in offers}
+            locked_items = Counter(o["id"] for o in offers if o.get("kind") == "item")
             offers.extend(
                 self._roll_shop_offers(
-                    4 - len(offers), shop_wave=shop_wave, locked_weapon_count=locked_weps
+                    4 - len(offers),
+                    shop_wave=shop_wave,
+                    locked_weapon_count=locked_weps,
+                    excluded_ids=locked_ids,
+                    locked_item_counts=locked_items,
                 )
             )
         rerolls_used = 0
+        paid_rerolls_used = 0
+        initial_free_rerolls = max(0, int(self.econ_mods.get("free_rerolls", 0.0)))
+        free_rerolls_left = initial_free_rerolls
 
-        for _step in range(24):
-            reroll_price = _reroll_price(shop_wave, rerolls_used)
+        for _step in range(48):
+            self._refresh_offer_prices(offers)
+            reroll_price_mod = self.econ_mods.get("reroll_price", 0.0)
+            bonus_free_reroll = len(offers) == 0
+            is_free_rr = bonus_free_reroll or (free_rerolls_left > 0)
+            reroll_price = 0 if is_free_rr else _reroll_price(shop_wave, paid_rerolls_used, reroll_price_mod)
             locked_cnt = sum(1 for o in offers if o.get("locked"))
             formatted: list[dict[str, Any]] = []
             for idx, o in enumerate(offers):
                 od = copy.deepcopy(o)
+                od.pop("base_value", None)
+                od.pop("wave_value", None)
                 od["index"] = idx
                 if od["kind"] == "weapon":
                     od["would_combine"] = self._would_combine(od["id"])
@@ -848,23 +1096,45 @@ class BrotatoSimEnv:
                     else:
                         self.gold -= int(o["price"])
                         self.items[o["id"]] += 1
+                        prev_free = max(0, int(self.econ_mods.get("free_rerolls", 0.0)))
                         self._apply_effects(o.get("effects", []))
+                        new_free = max(0, int(self.econ_mods.get("free_rerolls", 0.0)))
+                        if new_free > prev_free:
+                            # Exact base_shop.gdc:680-692: mid-shop free_rerolls grant immediately.
+                            free_rerolls_left += new_free - prev_free
                         offers.pop(idx)
                         continue
                 break
             if act == "lock" and 0 <= idx < len(offers):
-                if not offers[idx].get("locked"):
-                    offers[idx]["locked"] = True
+                o = offers[idx]
+                can_buy_cur = (
+                    (self.gold >= o["price"] and self._can_buy_weapon(o["id"]))
+                    if o.get("kind") == "weapon"
+                    else (self.gold >= o["price"])
+                )
+                if (not o.get("locked")) and (not can_buy_cur):
+                    o["locked"] = True
                     continue
                 break
             if act == "reroll" and self.gold >= reroll_price and locked_cnt < 4:
                 self.gold -= reroll_price
                 rerolls_used += 1
+                if not bonus_free_reroll:
+                    if free_rerolls_left > 0:
+                        free_rerolls_left -= 1
+                    else:
+                        paid_rerolls_used += 1
+                prev_ids = {o["id"] for o in offers}
                 kept = [o for o in offers if o.get("locked")]
                 locked_weps = sum(1 for o in kept if o.get("kind") == "weapon")
+                locked_items = Counter(o["id"] for o in kept if o.get("kind") == "item")
                 needed = max(0, 4 - len(kept))
                 offers = kept + self._roll_shop_offers(
-                    needed, shop_wave=shop_wave, locked_weapon_count=locked_weps
+                    needed,
+                    shop_wave=shop_wave,
+                    locked_weapon_count=locked_weps,
+                    excluded_ids=prev_ids,
+                    locked_item_counts=locked_items,
                 )
                 continue
             break
@@ -876,7 +1146,8 @@ class BrotatoSimEnv:
         if self.wave == 1 and not self.starting_weapon:
             self.choose_starting_weapon(policy)
         if self.wave == 1:
-            self._run_hextech(policy, state_wave=1, next_wave=1)
+            # Match state_serializer.gd: on W1 Hextech, next_wave.wave == 2.
+            self._run_hextech(policy, state_wave=1, next_wave=2)
             self.pre_wave_state = self.build_state(state_wave=1, next_wave=1)
         else:
             shop_wave = self.wave - 1
@@ -885,6 +1156,10 @@ class BrotatoSimEnv:
             if shop_wave in HEXTECH_SHOP_WAVES:
                 self._run_hextech(policy, state_wave=shop_wave, next_wave=self.wave)
             self._run_shop(policy, shop_wave=shop_wave)
+            # Piggy bank start-of-wave gold interest.
+            pct_gold = self.econ_mods.get("gain_pct_gold_start_wave", 0.0)
+            if pct_gold > 0.0:
+                self.gold += int(self.gold * (pct_gold / 100.0))
         return self.pre_wave_state
 
     def settle_wave(
@@ -906,12 +1181,14 @@ class BrotatoSimEnv:
         }
         stats = self._effective_stats()
         if survived:
-            if w < 20:
-                harv = self.base_stats.get("stat_harvesting", 0.0)
-                if harv > 0.0:
-                    self.base_stats["stat_harvesting"] = harv + float(math.ceil(harv * 0.05))
+            if w <= 20:
+                # Exact main.gdc: grow based on EFFECTIVE harvesting (includes Hand / set_support / Crown).
+                eff_harv = stats.get("stat_harvesting", 0.0)
+                if eff_harv > 0.0:
+                    growth_pct = 5.0 + self.econ_mods.get("harvesting_growth", 0.0)
+                    self.base_stats["stat_harvesting"] += float(math.ceil(eff_harv * (growth_pct / 100.0)))
             # Exact RunData.add_xp & get_xp_needed(level+1) = (3 + level + 1)^2 from Brotato.pck.
-            xp_gain_mult = max(0.5, 1.0 + stats.get("stat_xp_gain", 0.0) / 100.0)
+            xp_gain_mult = max(0.0, 1.0 + stats.get("stat_xp_gain", 0.0) / 100.0)
             self.xp += float(gold_int) * xp_gain_mult
             while self.xp >= float((self.level + 4) ** 2):
                 self.xp -= float((self.level + 4) ** 2)
@@ -921,7 +1198,11 @@ class BrotatoSimEnv:
             prof = self.profiles.get(self.danger, w)
             luck_mult = max(0.5, 1.0 + stats.get("stat_luck", 0.0) / 100.0)
             mean_crates = min(0.95, float(prof.get("expected_crates", 0.5)) * _CRATE_DROP_FACTOR) * luck_mult
-            self.pending_crates += _sample_poisson(self.rng, mean_crates, max_val=3)
+            n_reg = _sample_poisson(self.rng, mean_crates, max_val=3)
+            self.pending_crates.extend([None] * n_reg)
+            # Elite kill drops a guaranteed Legendary Tier 3 crate.
+            if w in self.elite_waves and self.rng.random() < 0.55:
+                self.pending_crates.append(3)
 
         if survived and w >= self.max_wave:
             if self.max_wave >= 20:

@@ -149,8 +149,21 @@ static func serialize_build_state(pi: int = 0, last_wave_info: Dictionary = {}) 
 		char_id = str(character.my_id)
 
 	var stats: Dictionary = {}
+	var engine_key_map = {
+		"stat_damage": "stat_percent_damage",
+		"stat_hp_regen": "stat_hp_regeneration",
+		"stat_items_price": "items_price",
+		"stat_pickup_range": "pickup_range",
+		"stat_xp_gain": "xp_gain",
+	}
 	for stat_key in STAT_KEYS:
-		var stat_val = RunData.get_stat(Keys.generate_hash(stat_key), pi)
+		var engine_key = str(engine_key_map.get(stat_key, stat_key))
+		var stat_hash = Keys.generate_hash(engine_key)
+		var stat_val = RunData.get_stat(stat_hash, pi)
+		if stat_val == null:
+			stat_val = RunData.get_player_effect(stat_hash, pi)
+		if stat_val == null:
+			stat_val = 0.0
 		stats[stat_key] = float(stat_val)
 
 	var weapons: Array = []
@@ -264,7 +277,14 @@ static func serialize_build_state(pi: int = 0, last_wave_info: Dictionary = {}) 
 	var is_elite = false
 	var is_horde = false
 	var is_boss = false
-	if RunData.has_method("is_elite_wave"):
+	if ("elites_spawn" in RunData) and (RunData.elites_spawn is Array):
+		for es in RunData.elites_spawn:
+			if es is Array and es.size() >= 2 and int(es[0]) == next_wave_num:
+				if int(es[1]) == 0:
+					is_elite = true
+				elif int(es[1]) == 1:
+					is_horde = true
+	elif RunData.has_method("is_elite_wave"):
 		is_elite = bool(RunData.is_elite_wave(0))
 		is_horde = bool(RunData.is_elite_wave(1))
 	if next_wave_num > 0 and next_wave_num % 20 == 0:

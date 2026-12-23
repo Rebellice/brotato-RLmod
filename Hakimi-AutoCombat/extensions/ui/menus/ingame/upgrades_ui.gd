@@ -375,7 +375,7 @@ func _auto_pick_loop() -> void:
 						csc = float(ShopAdvisor.score_weapon(idata, cplan, pi))
 					else:
 						csc = float(ShopAdvisor.stat_score(ShopAdvisor.effects_after_meca_choice(idata, cplan, pi), cplan, pi))
-					var item_meta = _ml_item_meta(container, idata, csc)
+					var item_meta = _ml_item_meta(container, idata, csc, pi)
 					item_meta["advisor_take"] = advisor_take
 					var discard_meta = item_meta.duplicate(true)
 					discard_meta["advisor_score"] = 0.0 if advisor_take else max(1.0, -csc)
@@ -425,12 +425,12 @@ func _auto_pick_loop() -> void:
 
 
 # Rich item metadata for ML decide_crate (effects, recycle_gold, weapon fields).
-func _ml_item_meta(container, idata, advisor_score: float) -> Dictionary:
+func _ml_item_meta(container, idata, advisor_score: float, pi: int = 0) -> Dictionary:
 	var item_meta = {
 		"kind": "weapon" if idata is WeaponData else "item",
 		"id": str(idata.my_id) if (idata != null and "my_id" in idata) else "",
 		"tier": int(idata.tier) if (idata != null and "tier" in idata) else 0,
-		"recycle_gold": _ml_recycle_gold(container, idata),
+		"recycle_gold": _ml_recycle_gold(container, idata, pi),
 		"advisor_score": advisor_score,
 		"effects": []
 	}
@@ -465,7 +465,10 @@ func _ml_item_meta(container, idata, advisor_score: float) -> Dictionary:
 	return item_meta
 
 
-func _ml_recycle_gold(container, idata) -> int:
+func _ml_recycle_gold(container, idata, pi: int = 0) -> int:
+	if idata != null and ("value" in idata) and ItemService.has_method("get_item_box_recycling_value"):
+		var is_wep = (idata is WeaponData)
+		return int(ItemService.get_item_box_recycling_value(RunData.current_wave, int(idata.value), pi, is_wep))
 	if container != null and is_instance_valid(container):
 		if container.has_method("get_recycle_value"):
 			return int(container.get_recycle_value())
@@ -473,6 +476,15 @@ func _ml_recycle_gold(container, idata) -> int:
 			return int(container.get_discard_gold())
 		if "_recycle_value" in container:
 			return int(container._recycle_value)
+		if ("_recycle_value_display" in container) and container._recycle_value_display != null \
+				and is_instance_valid(container._recycle_value_display):
+			var rvd0 = container._recycle_value_display
+			if rvd0.has_method("get_value"):
+				return int(rvd0.get_value())
+			if "value" in rvd0:
+				return int(rvd0.value)
+			if "_value" in rvd0:
+				return int(rvd0._value)
 		if ("_discard_button" in container) and container._discard_button != null \
 				and is_instance_valid(container._discard_button):
 			var rvd = container._discard_button.get_node_or_null("RecycleValueDisplay")

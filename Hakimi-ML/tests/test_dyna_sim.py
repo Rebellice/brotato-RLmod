@@ -403,6 +403,233 @@ class TestDynaSim(unittest.TestCase):
             self.assertTrue(torch.equal(got["cand_mask"], ref["cand_mask"]))
             self.assertTrue(torch.equal(got["action_type"], ref["action_type"]))
 
+    def test_7_independent_audit_p0_p1_fixes(self):
+        # 1) economy_db coverage, melee cooldown (NO +0.25s hack!), econ keys, char mechanics
+        self.assertGreaterEqual(len(self.db.weapons), 315)
+        self.assertGreaterEqual(len(self.db.items), 290)
+        self.assertIn("weapon_crossbow_2", self.db.weapons)
+        self.assertIn("weapon_lute_1", self.db.weapons)
+        self.assertIn("item_coupon", self.db.items)
+        self.assertIn(["items_price", -5.0], self.db.items["item_coupon"]["effects"])
+        self.assertIn(["xp_gain", 20.0], self.db.items["item_scar"]["effects"])
+        self.assertIn(["free_rerolls", 1.0], self.db.items["item_dangerous_bunny"]["effects"])
+        self.assertAlmostEqual(self.db.weapons["weapon_claw_1"]["cooldown"], 0.2167, places=3)
+        self.assertEqual(self.db.characters["character_multitasker"]["weapon_slots"], 12)
+        self.assertEqual(self.db.characters["character_bull"]["weapon_slots"], 0)
+        self.assertEqual(self.db.characters["character_brawler"]["extra_starting_weapon_choices"], 1)
+        self.assertIn("item_snake", self.db.characters["character_mage"]["starting_items"])
+        self.assertIn("item_scared_sausage", self.db.characters["character_mage"]["starting_items"])
+
+        # 2) wave_profiles W20 dynamic bosses
+        p20 = self.profiles.get(6, 20)
+        self.assertTrue(p20["has_boss"])
+        self.assertGreater(p20["max_enemy_hp"], 40000.0)
+
+        # 3) Brawler starts with 2 weapons, Hand combine doesn't duplicate harvesting, effective harv grows!
+        b_env = BrotatoSimEnv(
+            run_id="audit-brawler",
+            character_id="character_brawler",
+            danger=6,
+            db=self.db,
+            catalog=self.catalog,
+            profiles=self.profiles,
+            rng=random.Random(10),
+        )
+        class _PickHand:
+            def decide_menu(self, req):
+                for o in req["options"]:
+                    if o["id"] == "weapon_hand_1":
+                        return {"action": "pick", "index": int(o["index"])}
+                return {"action": "pick", "index": 0}
+        b_env.choose_starting_weapon(_PickHand())
+        self.assertEqual(len(b_env.weapons), 2)
+        self.assertEqual(b_env.items["character_brawler"], 1)
+        eff_b = b_env._effective_stats()
+        self.assertGreaterEqual(eff_b["stat_harvesting"], 11.0)  # 2x Hand (6) + set_support (5)
+        b_env.settle_wave(survived=True, gold_earned=25, damage_taken=0, hits_taken=0)
+        self.assertGreater(b_env.base_stats["stat_harvesting"], 0.0)  # Grew from effective harv!
+        # Fill remaining slots with hand_1 and combine -> no effect duplication!
+        while len(b_env.weapons) < 6:
+            b_env._add_weapon_or_combine("weapon_hand_1")
+        h_before = b_env._effective_stats()["stat_harvesting"]
+        self.assertTrue(b_env._add_weapon_or_combine("weapon_hand_1"))  # hand_1+hand_1 -> hand_2
+        h_after = b_env._effective_stats()["stat_harvesting"]
+        self.assertAlmostEqual(h_after - h_before, 3.0, places=5)  # 5x hand_1 (15) + 1x hand_2 (6) - 6x hand_1 (18) = +3!
+
+        # 4) Mage starts with hp_max=9, snake+sausage, banned upgrades, stat_gain_mods, 12 starting weapons
+        m_env = BrotatoSimEnv(
+            run_id="audit-mage",
+            character_id="character_mage",
+            danger=6,
+            db=self.db,
+            catalog=self.catalog,
+            profiles=self.profiles,
+            rng=random.Random(11),
+        )
+        m_bs = m_env.build_state()
+        self.assertEqual(m_bs["hp_max"], 9)
+        self.assertEqual(m_bs["items"]["item_snake"], 1)
+        self.assertEqual(m_bs["items"]["item_scared_sausage"], 1)
+        m_env._apply_effects([["stat_melee_damage", 10.0], ["stat_elemental_damage", 8.0]])
+        m_eff = m_env._effective_stats()
+        self.assertAlmostEqual(m_eff["stat_melee_damage"], 0.0, places=5)
+        self.assertAlmostEqual(m_eff["stat_elemental_damage"], 10.0, places=5)
+
+        # 5) Well-Rounded offers all 27 starting weapons (no [:8] cap)
+        seen_sw = {}
+        class _CapMenu:
+            def decide_menu(self, req):
+                seen_sw["n"] = len(req["options"])
+                return {"action": "pick", "index": 0}
+        wr_env = BrotatoSimEnv(
+            run_id="audit-wr",
+            character_id="character_well_rounded",
+            danger=6,
+            db=self.db,
+            catalog=self.catalog,
+            profiles=self.profiles,
+            rng=random.Random(12),
+        )
+        wr_env.choose_starting_weapon(_CapMenu())
+        self.assertEqual(seen_sw["n"], 27)
+
+        # 6) Hextech rolls BOTH gold & prismatic, accumulates +9 rerolls across rounds, W1 next_wave=2
+        tiers_seen = set()
+        rr_by_wave = {}
+        nw_w1 = None
+        class _HexObs:
+            def decide_hextech(self, req):
+                nonlocal nw_w1
+                tiers_seen.add(req["tier"])
+                w = req["build_state"]["wave"]
+                rr_by_wave[w] = req["rerolls_left"]
+                if w == 1:
+                    nw_w1 = req["build_state"]["next_wave"]["wave"]
+                return {"action": "pick", "index": 0}
+        for seed in range(20):
+            he = BrotatoSimEnv(
+                run_id=f"audit-hex-{seed}",
+                character_id="character_well_rounded",
+                danger=6,
+                db=self.db,
+                catalog=self.catalog,
+                profiles=self.profiles,
+                rng=random.Random(100 + seed),
+            )
+            he._run_hextech(_HexObs(), state_wave=1, next_wave=2)
+            he._run_hextech(_HexObs(), state_wave=5, next_wave=6)
+            he._run_hextech(_HexObs(), state_wave=10, next_wave=11)
+        self.assertEqual(tiers_seen, {"gold", "prismatic"})
+        self.assertEqual(nw_w1, 2)
+        self.assertEqual(rr_by_wave[1], 9)
+        self.assertEqual(rr_by_wave[5], 18)
+        self.assertEqual(rr_by_wave[10], 27)
+
+        # 7) next_wave flags: exact elites_spawn (only 3 waves in 11..18), is_boss ONLY on W20
+        for w in range(1, 20):
+            self.assertFalse(wr_env.build_state(next_wave=w)["next_wave"]["is_boss"])
+        self.assertTrue(wr_env.build_state(next_wave=20)["next_wave"]["is_boss"])
+        self.assertEqual(len(wr_env.elite_waves | wr_env.horde_waves), 3)
+        self.assertFalse(wr_env.build_state(next_wave=6)["next_wave"]["is_horde"])
+
+        # 8) No duplicate weapons in shop & shop-clear grants free reroll (price=0)
+        wr_env.gold = 500
+        seen_rr = []
+        class _BuyAllThenReroll:
+            def __init__(self): self.did_rr = False
+            def decide_shop(self, req):
+                weps = [o["id"] for o in req["offers"] if o["kind"] == "weapon"]
+                assert len(weps) == len(set(weps)), f"duplicate weapons in shop: {weps}"
+                if len(req["offers"]) == 0 and not self.did_rr:
+                    seen_rr.append(req["reroll_price"])
+                    self.did_rr = True
+                    return {"action": "reroll", "index": -1}
+                for o in req["offers"]:
+                    if o["can_buy"]:
+                        return {"action": "buy", "index": int(o["index"])}
+                return {"action": "go", "index": -1}
+        wr_env._run_shop(_BuyAllThenReroll(), shop_wave=1)
+        self.assertEqual(seen_rr, [0])
+
+        # 9) Upgrade reroll count persists across multi-level wave (no reset, no < 3 cap!)
+        wr_env.gold = 500
+        wr_env.pending_level_ups = [1, 2]
+        up_rr_prices = []
+        class _UpReroll:
+            def __init__(self): self.r = 0
+            def decide_upgrade(self, req):
+                up_rr_prices.append((req["reroll_price"], req["can_reroll"]))
+                if self.r < 4:
+                    self.r += 1
+                    return {"action": "reroll", "index": -1}
+                return {"action": "pick", "index": 0}
+        wr_env._run_upgrades(_UpReroll(), shop_wave=5)
+        # W5: 5, 7, 9, 11, 13 (4 rerolls allowed + carried to level-up #2!)
+        self.assertEqual([p for p, _ in up_rr_prices], [5, 7, 9, 11, 13, 13])
+        self.assertTrue(all(c for _, c in up_rr_prices))
+
+        # 10) Round-2 audit fixes: 2-tick weapon cooldown, mid-shop bunny/spyglass, unconditional stat_gain_mods
+        self.assertAlmostEqual(self.db.weapons["weapon_chainsaw_3"]["cooldown"], 2.0 / 60.0, places=3)
+        ms_env = BrotatoSimEnv(
+            run_id="audit-midshop-econ",
+            character_id="character_well_rounded",
+            danger=6,
+            db=self.db,
+            catalog=self.catalog,
+            profiles=self.profiles,
+            rng=random.Random(21),
+        )
+        ms_env.gold = 500
+        ms_env.locked_offers = [
+            {
+                "kind": "item",
+                "id": "item_dangerous_bunny",
+                "tier": 1,
+                "base_value": self.db.items["item_dangerous_bunny"]["price"],
+                "wave_value": 5,
+                "price": 50,
+                "locked": False,
+                "effects": self.db.items["item_dangerous_bunny"]["effects"],
+            },
+            {
+                "kind": "item",
+                "id": "item_spyglass",
+                "tier": 2,
+                "base_value": self.db.items["item_spyglass"]["price"],
+                "wave_value": 5,
+                "price": 60,
+                "locked": False,
+                "effects": self.db.items["item_spyglass"]["effects"],
+            },
+        ]
+        ms_rr = []
+        class _BuyBunnyAndSpyglass:
+            def __init__(self): self.step = 0
+            def decide_shop(self, req):
+                ms_rr.append(req["reroll_price"])
+                if self.step == 0:
+                    self.step += 1
+                    return {"action": "buy", "index": 0}  # bunny -> reroll_price=0 immediately!
+                if self.step == 1:
+                    self.step += 1
+                    return {"action": "reroll", "index": -1}  # spend free reroll
+                if self.step == 2:
+                    self.step += 1
+                    for o in req["offers"]:
+                        if o["id"] == "item_spyglass":
+                            return {"action": "buy", "index": int(o["index"])}
+                return {"action": "go", "index": -1}
+        ms_env._run_shop(_BuyBunnyAndSpyglass(), shop_wave=5)
+        self.assertEqual(ms_rr[0], 5)   # initial W5 reroll price
+        self.assertEqual(ms_rr[1], 0)   # immediately 0 after buying bunny!
+        self.assertEqual(ms_rr[2], 5)   # free reroll did not increment paid count
+
+        # Mage negative stat_gain_mods apply unconditionally (run_data.gdc:2000-2009).
+        m_env._apply_effects([["stat_melee_damage", -14.0], ["stat_elemental_damage", -12.0]])
+        m_eff2 = m_env._effective_stats()
+        self.assertAlmostEqual(m_eff2["stat_melee_damage"], 0.0, places=5)
+        self.assertAlmostEqual(m_eff2["stat_elemental_damage"], -5.0, places=5)  # (8 - 12) * 1.25 = -5.0
+
 
 if __name__ == "__main__":
     unittest.main()
