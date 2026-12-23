@@ -43,11 +43,40 @@ def _write_cfg(path: Path, cfg: dict) -> None:
     path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
 
 
+def _clear_crash_reporter_logs(brotato_dir: Path) -> None:
+    """Prevent Brotato 1.2's CrashReporter from disabling mods on the next launch.
+
+    CrashReporter._init() scans user://logs/godot*.log for prior ERROR lines;
+    when found (e.g. after a watchdog restart or old parse error), it sets
+    ModLoaderStore.ml_options.enable_mods = false for the entire next launch.
+    Keep the newest file as ``last_godot.log`` (non-matching name) for debugging.
+    """
+    logs_dir = brotato_dir / "logs"
+    if not logs_dir.is_dir():
+        return
+    godot_logs = sorted(logs_dir.glob("godot*.log"), key=lambda p: p.stat().st_mtime)
+    if not godot_logs:
+        return
+    try:
+        newest = godot_logs[-1]
+        backup = logs_dir / "last_godot.log"
+        if newest.stat().st_size > 0:
+            shutil.copy2(newest, backup)
+    except OSError:
+        pass
+    for p in godot_logs:
+        try:
+            p.unlink()
+        except OSError:
+            pass
+
+
 def _ensure_mod_active(
     mod_id: str = "Hakimi-AutoCombat",
     brotato_dir: Path | None = None,
+    repair_empty_mod_list: bool = False,
 ) -> None:
-    """Re-enable Hakimi-AutoCombat if ModLoader disabled it after a crash."""
+    """Re-enable Hakimi-AutoCombat (and optionally restore empty mod_list) if disabled."""
     base = brotato_dir if brotato_dir is not None else Path(os.environ.get("APPDATA", "")) / "Brotato"
     prof = base / "mod_user_profiles.json"
     if not prof.exists():
@@ -55,10 +84,34 @@ def _ensure_mod_active(
     try:
         data = json.loads(prof.read_text(encoding="utf-8-sig"))
         cur = data.get("current_profile", "default")
-        mod_list = data.get("profiles", {}).get(cur, {}).get("mod_list", {})
+        profiles = data.setdefault("profiles", {})
+        prof_obj = profiles.setdefault(cur, {})
+        mod_list = prof_obj.setdefault("mod_list", {})
+        changed = False
+        if repair_empty_mod_list and not mod_list:
+            # Repair an empty mod_list written during a CrashReporter-disabled run.
+            default_mods = {
+                "dami-ModOptions": {
+                    "is_active": True,
+                    "zip_path": "C:/workshop/content/1942280/2944608034/dami-ModOptions-0.6.3.zip",
+                },
+                "Hakimi-AutoCombat": {
+                    "is_active": True,
+                    "zip_path": "C:/workshop/content/1942280/2944608034/Hakimi-AutoCombat.zip",
+                },
+                "Untargetable-Hextech": {
+                    "is_active": True,
+                    "zip_path": "C:/workshop/content/1942280/3805528237/Untargetable-Hextech.zip",
+                },
+            }
+            if all(Path(v["zip_path"]).exists() for v in default_mods.values()):
+                mod_list.update(default_mods)
+                changed = True
         entry = mod_list.get(mod_id)
         if isinstance(entry, dict) and not entry.get("is_active", True):
             entry["is_active"] = True
+            changed = True
+        if changed:
             prof.write_text(json.dumps(data, indent="\t", ensure_ascii=False), encoding="utf-8")
             print(f"[start_collect] Re-enabled {mod_id} in {prof}", flush=True)
     except Exception:
@@ -90,7 +143,8 @@ def _prepare_worker_appdata(worker_idx: int, active_cfg: dict) -> Path:
                 if not dst.exists():
                     shutil.copy2(item, dst)
 
-    _ensure_mod_active("Hakimi-AutoCombat", brotato_dir=worker_brotato)
+    _clear_crash_reporter_logs(worker_brotato)
+    _ensure_mod_active("Hakimi-AutoCombat", brotato_dir=worker_brotato, repair_empty_mod_list=True)
     _write_cfg(worker_brotato / "hakimi_ml.json", active_cfg)
     return worker_root
 
