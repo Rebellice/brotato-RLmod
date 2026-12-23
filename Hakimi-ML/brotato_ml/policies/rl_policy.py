@@ -615,10 +615,6 @@ class PureRLPolicy:
         for item in buyables:
             score = float(q_all[cursor])
             cursor += 1
-            if self.wean_alpha > 0.0:
-                score += self.wean_alpha * 0.01 * _finite(
-                    item["offer"].get("advisor_score", 0.0), 0.0
-                )
             candidates.append(
                 {"action": "buy", "index": int(item["index"]), "score": score}
             )
@@ -712,10 +708,6 @@ class PureRLPolicy:
         candidates: list[dict[str, Any]] = []
         for i, item in enumerate(parsed):
             score = float(q_all[1 + i])
-            if self.wean_alpha > 0.0:
-                score += self.wean_alpha * 0.01 * _finite(
-                    item["offer"].get("advisor_score", 0.0), 0.0
-                )
             candidates.append(
                 {"action": "pick", "index": int(item["index"]), "score": score}
             )
@@ -763,10 +755,6 @@ class PureRLPolicy:
         scores = outputs["q_min"].detach().cpu().numpy().reshape(-1).tolist()
         take_score = float(scores[0]) if len(scores) > 0 else 0.0
         recycle_score = float(scores[1]) if len(scores) > 1 else 0.0
-        if self.wean_alpha > 0.0:
-            take_score += self.wean_alpha * 0.01 * _finite(
-                item.get("advisor_score", 0.0), 0.0
-            )
         choice_pos, explored = self._sample_index([take_score, recycle_score])
         action = "take" if choice_pos == 0 else "recycle"
         return {

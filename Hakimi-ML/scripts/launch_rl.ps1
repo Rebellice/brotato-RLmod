@@ -192,7 +192,7 @@ $pyArgs = @(
     '--gpu-resident',
     '--dyna-sim-runs', "$dynaSimRuns",
     '--dyna-pessimism', '0.25',
-    '--dyna-sim-weight', '0.35',
+    '--dyna-sim-weight', '0.20',
     '--dyna-wm-refresh', '2',
     '--temp-start', '0.04',
     '--temp-end', '0.02',

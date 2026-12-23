@@ -29,7 +29,7 @@ from .features import (
     encode_build_state,
 )
 
-META_FEAT_DIM = 8
+META_FEAT_DIM = 6
 LOCK_FEAT_DIM = 6
 
 
@@ -95,26 +95,13 @@ def extract_lock_feats(
 def extract_meta_feats(
     req: Mapping[str, Any], state: Mapping[str, Any]
 ) -> np.ndarray:
-    """Return the finite 8D meta-action feature vector."""
+    """Return the finite 6D meta-action feature vector (zero advisor_score)."""
     req = req if isinstance(req, Mapping) else {}
     state = state if isinstance(state, Mapping) else {}
     gold = max(0.0, _finite(state.get("gold", req.get("gold", 0.0)), 0.0))
     reroll_price = max(0.0, _finite(req.get("reroll_price", 0.0), 0.0))
     rerolls_used = max(0.0, _finite(req.get("rerolls_used", 0.0), 0.0))
     rerolls_left = max(0.0, _finite(req.get("rerolls_left", 0.0), 0.0))
-
-    offers = req.get("offers")
-    advisors: list[float] = []
-    if isinstance(offers, (list, tuple)):
-        for offer in offers:
-            if isinstance(offer, Mapping) and offer.get("advisor_score") is not None:
-                advisors.append(_finite(offer.get("advisor_score"), 0.0))
-    if advisors:
-        best_adv = max(advisors)
-        mean_adv = sum(advisors) / len(advisors)
-    else:
-        best_adv = 0.0
-        mean_adv = 0.0
 
     wave = max(0.0, _finite(state.get("wave", req.get("wave", 0.0)), 0.0))
     is_free_reroll = 1.0 if (reroll_price <= 0.0 or _as_bool(req.get("free_reroll", False))) else 0.0
@@ -125,8 +112,6 @@ def extract_meta_feats(
             reroll_price / 50.0,
             rerolls_used / 15.0,
             rerolls_left / 9.0,
-            math.tanh(best_adv),
-            math.tanh(mean_adv),
             wave / 20.0,
             is_free_reroll,
         ],
@@ -313,6 +298,7 @@ def load_rl_transitions(
             ev["won"] = result == "won"
             reward_events.append(ev)
 
+        is_truncated = bool(run_end.get("truncated", False))
         final_wave = _as_int(run_end.get("final_wave", max_wave_seen), max_wave_seen)
         if final_wave <= 0:
             final_wave = max_wave_seen
@@ -631,7 +617,11 @@ def load_rl_transitions(
 
             next_state = _next_state_for(upcoming, survived, afterstate)
             done = bool(
-                (not survived) or bool(wave_info.get("done", False)) or target_wave >= final_wave
+                (not survived)
+                or (
+                    (not is_truncated)
+                    and (bool(wave_info.get("done", False)) or target_wave >= final_wave)
+                )
             )
             rem_target = float(max(0, wave_info.get("rem_waves", 0)) + (1 if survived else 0))
 
@@ -645,6 +635,7 @@ def load_rl_transitions(
                 "wave_reward": float(wave_info.get("reward", 0.0)),
                 "mc_return": float(wave_info.get("mc_return", 0.0)),
                 "done": bool(done),
+                "truncated": bool(is_truncated),
                 "next_survive": 1.0 if survived else 0.0,
                 "rem_waves": float(max(0.0, rem_target)),
                 "cand_states": [
@@ -839,6 +830,7 @@ class RLTransitionDataset(torch.utils.data.Dataset):
             "wave_reward": torch.tensor(float(sample.get("wave_reward", 0.0)), dtype=torch.float32),
             "mc_return": torch.tensor(float(sample.get("mc_return", 0.0)), dtype=torch.float32),
             "done": torch.tensor(bool(sample.get("done", False)), dtype=torch.bool),
+            "truncated": torch.tensor(bool(sample.get("truncated", False)), dtype=torch.bool),
             "next_survive": torch.tensor(float(sample.get("next_survive", 0.0)), dtype=torch.float32),
             "rem_waves": torch.tensor(float(sample.get("rem_waves", 0.0)), dtype=torch.float32),
             "sample_weight": torch.tensor(float(sample.get("sample_weight", 1.0)), dtype=torch.float32),
@@ -898,6 +890,7 @@ def collate_rl_batch(batch: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         "wave_reward": torch.stack([item["wave_reward"] for item in batch], dim=0),
         "mc_return": torch.stack([item["mc_return"] for item in batch], dim=0),
         "done": torch.stack([item["done"] for item in batch], dim=0),
+        "truncated": torch.stack([item["truncated"] for item in batch], dim=0),
         "next_survive": torch.stack([item["next_survive"] for item in batch], dim=0),
         "rem_waves": torch.stack([item["rem_waves"] for item in batch], dim=0),
         "sample_weight": torch.stack([item["sample_weight"] for item in batch], dim=0),

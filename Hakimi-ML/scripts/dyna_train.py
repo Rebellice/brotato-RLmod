@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import os
 import random
@@ -30,6 +31,7 @@ if str(ROOT) not in sys.path:
 from brotato_ml.catalog import load_catalog
 from brotato_ml.models.world_model import (
     CombatWorldModel,
+    compute_max_reliable_wave,
     compute_world_model_loss,
     load_combat_wave_samples,
     split_wave_samples_kfold,
@@ -165,7 +167,7 @@ def train_world_model_ensemble(
             if val_loss < best_val:
                 best_val = val_loss
                 best_ep = ep
-                best_sd = {k: v.detach().cpu() for k, v in model.state_dict().items()}
+                best_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
                 no_imp = 0
             else:
                 no_imp += 1
@@ -173,7 +175,7 @@ def train_world_model_ensemble(
                     break
 
         if best_sd is None:
-            best_sd = {k: v.detach().cpu() for k, v in model.state_dict().items()}
+            best_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
         sds.append(best_sd)
         val_losses.append(round(best_val, 4))
         best_epochs.append(best_ep)
@@ -181,10 +183,15 @@ def train_world_model_ensemble(
             f"[dyna_wm] member {m_idx + 1}/{k_ens} done (best_ep={best_ep}, val={best_val:.4f})",
             flush=True,
         )
+        del tr_store, va_store, model, opt, sched, tr_s, va_s
+        gc.collect()
+        if device.type == "cuda" and torch.cuda.is_available():
+            torch.cuda.empty_cache()
 
+    max_rel_wave = int(dstats.get("max_reliable_wave", 20))
     best_i = min(range(k_ens), key=lambda i: val_losses[i])
     payload = {
-        "checkpoint_version": 1,
+        "checkpoint_version": 2,
         "ensemble_size": k_ens,
         "model_kwargs": model_kwargs,
         "model_state_dict": sds[best_i],
@@ -192,19 +199,29 @@ def train_world_model_ensemble(
         "member_val_losses": val_losses,
         "member_best_epochs": best_epochs,
         "dataset_stats": dstats,
+        "max_reliable_wave": max_rel_wave,
         "target_danger": int(target_danger),
     }
     _atomic_torch_save(payload, out_path)
+    del samples, catalog, profiles, sds, payload
+    gc.collect()
+    if device.type == "cuda" and torch.cuda.is_available():
+        torch.cuda.empty_cache()
     elapsed = time.perf_counter() - t0
     info = {
         "path": str(out_path),
         "total_waves": dstats["total_waves"],
         "runs_used": dstats["runs_used"],
+        "max_reliable_wave": max_rel_wave,
         "mean_val_loss": round(sum(val_losses) / k_ens, 4),
         "member_val_losses": val_losses,
         "elapsed_sec": round(elapsed, 1),
     }
-    print(f"[dyna_wm] saved {k_ens}-ensemble to {out_path} in {elapsed:.1f}s (mean_val={info['mean_val_loss']:.4f})", flush=True)
+    print(
+        f"[dyna_wm] saved {k_ens}-ensemble to {out_path} in {elapsed:.1f}s "
+        f"(mean_val={info['mean_val_loss']:.4f}, max_reliable_wave={max_rel_wave})",
+        flush=True,
+    )
     return info
 
 
@@ -219,8 +236,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--wm-epochs", dest="wm_epochs", type=int, default=35)
     p.add_argument("--sim-runs", dest="sim_runs", type=int, default=200)
     p.add_argument("--sim-batch-size", dest="sim_batch_size", type=int, default=64)
-    p.add_argument("--sim-weight", dest="sim_weight", type=float, default=0.35)
+    p.add_argument("--sim-weight", dest="sim_weight", type=float, default=0.20)
     p.add_argument("--pessimism-beta", dest="pessimism_beta", type=float, default=0.25)
+    p.add_argument(
+        "--max-sim-wave",
+        dest="max_sim_wave",
+        type=int,
+        default=0,
+        help="Max wave for Dyna simulation (0 = auto-detect max_reliable_wave from real data)",
+    )
     p.add_argument("--rollout-temp", dest="rollout_temp", type=float, default=0.06)
     p.add_argument("--rollout-eps", dest="rollout_eps", type=float, default=0.05)
     p.add_argument("--rollout-ucb", dest="rollout_ucb", type=float, default=0.15)
@@ -265,8 +289,9 @@ def main(argv: list[str] | None = None) -> None:
     sim_dir = Path(args.sim_dir)
 
     # 1) Train or reuse 5-member CombatWorldModel on REAL episodes only.
+    max_reliable_wave = 20
     if (not args.skip_wm_train) or (not wm_path.exists()):
-        train_world_model_ensemble(
+        wm_info = train_world_model_ensemble(
             episodes_dirs=list(args.episodes_dirs),
             out_path=wm_path,
             target_danger=int(args.target_danger),
@@ -275,13 +300,54 @@ def main(argv: list[str] | None = None) -> None:
             epochs=int(args.wm_epochs),
             seed=int(args.seed),
         )
+        max_reliable_wave = int(wm_info.get("max_reliable_wave", 20))
     else:
         print(f"[dyna_wm] reusing existing world model at {wm_path}", flush=True)
+        try:
+            wm_meta = torch.load(str(wm_path), map_location="cpu", weights_only=False)
+            if isinstance(wm_meta, dict) and wm_meta.get("max_reliable_wave") is not None:
+                max_reliable_wave = int(wm_meta["max_reliable_wave"])
+            elif isinstance(wm_meta, dict) and isinstance(wm_meta.get("dataset_stats"), dict):
+                ds_meta = wm_meta["dataset_stats"]
+                if ds_meta.get("max_reliable_wave") is not None:
+                    max_reliable_wave = int(ds_meta["max_reliable_wave"])
+            del wm_meta
+        except Exception:
+            max_reliable_wave = 20
+        gc.collect()
+
+    if int(args.max_sim_wave) > 0:
+        effective_max_sim_wave = max(1, min(20, int(args.max_sim_wave)))
+    else:
+        effective_max_sim_wave = max(1, min(20, int(max_reliable_wave)))
+        if effective_max_sim_wave >= 20:
+            # Fallback if reusing a legacy world_model_best.pt without max_reliable_wave saved.
+            cat_tmp = load_catalog()
+            prof_tmp = load_wave_profiles()
+            tmp_samples, _ = load_combat_wave_samples(
+                list(args.episodes_dirs), cat_tmp, prof_tmp, target_danger=int(args.target_danger)
+            )
+            if tmp_samples:
+                effective_max_sim_wave, _ = compute_max_reliable_wave(tmp_samples)
+            del tmp_samples, cat_tmp, prof_tmp
+            gc.collect()
 
     # 2) Batch-simulate N Dyna episodes using current policy + pessimistic WorldModel.
     init_ckpt = args.init_checkpoint or str(out_dir / "rl_agent_best.pt")
     sim_dirs_for_train: list[str] = []
-    if int(args.sim_runs) > 0 and Path(init_ckpt).exists():
+    init_compatible = False
+    if Path(init_ckpt).exists():
+        try:
+            ic = torch.load(str(init_ckpt), map_location="cpu", weights_only=False)
+            skw = ic.get("model_kwargs") if isinstance(ic, dict) else None
+            if isinstance(skw, dict) and int(skw.get("meta_feat_dim", 8)) == 6:
+                init_compatible = True
+            del ic
+        except Exception:
+            init_compatible = False
+        gc.collect()
+
+    if int(args.sim_runs) > 0 and init_compatible:
         catalog = load_catalog()
         profiles = load_wave_profiles()
         db = load_economy_db()
@@ -302,6 +368,7 @@ def main(argv: list[str] | None = None) -> None:
             oracle=oracle,
             danger=int(args.target_danger),
             pessimism_beta=float(args.pessimism_beta),
+            max_wave=effective_max_sim_wave,
             seed=int(args.seed) + 313,
             batch_size=int(args.sim_batch_size),
             db=db,
@@ -311,13 +378,22 @@ def main(argv: list[str] | None = None) -> None:
         )
         print(
             f"[dyna_sim] rolled out {sim_stats['runs']} runs in {sim_stats['elapsed_sec']:.1f}s "
-            f"({sim_stats['runs_per_min']:.1f} runs/min) | avg_wave={sim_stats['avg_wave']:.2f} "
-            f"wins={sim_stats['wins']} mean_std={sim_stats['mean_epistemic_std']:.4f}",
+            f"({sim_stats['runs_per_min']:.1f} runs/min) | max_sim_wave={effective_max_sim_wave} "
+            f"avg_wave={sim_stats['avg_wave']:.2f} wins={sim_stats['wins']} "
+            f"truncated={sim_stats['truncated_runs']} mean_std={sim_stats['mean_epistemic_std']:.4f}",
             flush=True,
         )
+        del oracle, policy, db, catalog, profiles
+        gc.collect()
+        if device.type == "cuda" and torch.cuda.is_available():
+            torch.cuda.empty_cache()
         sim_dirs_for_train = [str(sim_dir)]
     else:
-        print(f"[dyna_sim] skipped rollout (sim_runs={args.sim_runs}, init_exists={Path(init_ckpt).exists()})", flush=True)
+        print(
+            f"[dyna_sim] skipped rollout (sim_runs={args.sim_runs}, "
+            f"init_exists={Path(init_ckpt).exists()}, init_6d_compatible={init_compatible})",
+            flush=True,
+        )
 
     # 3) Train BuildRLNet on Real (weight=1.0) + Dyna Sim (weight=sim_weight); Val = 100% Real!
     rl_argv = [

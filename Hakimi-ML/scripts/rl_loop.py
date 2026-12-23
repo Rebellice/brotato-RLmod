@@ -209,7 +209,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--train-on-start", dest="train_on_start", action="store_true")
     parser.add_argument("--dyna-sim-runs", dest="dyna_sim_runs", type=int, default=0)
     parser.add_argument("--dyna-pessimism", dest="dyna_pessimism", type=float, default=0.25)
-    parser.add_argument("--dyna-sim-weight", dest="dyna_sim_weight", type=float, default=0.35)
+    parser.add_argument("--dyna-sim-weight", dest="dyna_sim_weight", type=float, default=0.20)
     parser.add_argument("--dyna-wm-refresh", dest="dyna_wm_refresh", type=int, default=2)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--patience", type=int, default=6)
@@ -603,7 +603,7 @@ async def _run_async_pipeline(args: argparse.Namespace) -> list[dict[str, Any]]:
                 "--sim-dir", str(sim_dir),
                 "--world-model-path", str(wm_path),
                 "--pessimism-beta", str(float(getattr(args, "dyna_pessimism", 0.25))),
-                "--sim-weight", str(float(getattr(args, "dyna_sim_weight", 0.35))),
+                "--sim-weight", str(float(getattr(args, "dyna_sim_weight", 0.20))),
                 "--rollout-temp", str(float(temp)),
                 "--rollout-eps", str(float(eps)),
                 "--rollout-ucb", str(float(ucb)),

@@ -8,12 +8,14 @@ Usage::
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import math
 import os
 import random
 import sys
 import time
+import zlib
 from pathlib import Path
 from typing import Any, Iterator, Mapping, Sequence
 
@@ -26,9 +28,12 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from brotato_ml.catalog import HextechCatalog, load_catalog
+from brotato_ml.dataset import FEATURE_KEYS, INT_FEATURE_KEYS
 from brotato_ml.models.rl_agent_net import BuildRLNet, compute_iql_loss
 from brotato_ml.rewards import RETURN_SCALE, WAVE_REWARD_GAMMA
 from brotato_ml.rl_dataset import (
+    LOCK_FEAT_DIM,
+    META_FEAT_DIM,
     RLTransitionDataset,
     collate_rl_batch,
     load_rl_transitions,
@@ -56,7 +61,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--sim-weight",
         dest="sim_weight",
         type=float,
-        default=0.35,
+        default=0.20,
         help="Sample weight assigned to simulated Dyna transitions relative to real=1.0",
     )
     parser.add_argument("--out-dir", dest="out_dir", default="checkpoints_rl")
@@ -154,6 +159,22 @@ def _atomic_write_text(text: str, dst: Path) -> None:
     _atomic_replace(tmp, dst)
 
 
+_MASK_FEATURE_KEYS = frozenset({"weapon_mask", "hextech_mask"})
+
+
+def _upcast_batch(node: Any) -> Any:
+    """Upcast compact stored tensors (fp16/uint8/int16) to model dtypes on slice."""
+    if isinstance(node, torch.Tensor):
+        if node.dtype == torch.float16 or node.dtype == torch.uint8:
+            return node.to(dtype=torch.float32)
+        if node.dtype == torch.int16:
+            return node.to(dtype=torch.long)
+        return node
+    if isinstance(node, Mapping):
+        return {key: _upcast_batch(val) for key, val in node.items()}
+    return node
+
+
 def _slice_tree(node: Any, idx: Any) -> Any:
     if isinstance(node, torch.Tensor):
         return node[idx]
@@ -162,19 +183,148 @@ def _slice_tree(node: Any, idx: Any) -> Any:
     return node
 
 
-class GPUResidentBatchStore:
-    """Whole-dataset GPU tensor store for zero-CPU-contention epoch batching."""
+def _compact_storage_dtype(feat_name: str) -> torch.dtype:
+    if feat_name in INT_FEATURE_KEYS:
+        return torch.int16
+    if feat_name in _MASK_FEATURE_KEYS:
+        return torch.uint8
+    return torch.float16
 
-    def __init__(self, samples: Sequence[Mapping[str, Any]], device: torch.device) -> None:
-        ds = RLTransitionDataset(samples)
-        self.num_samples = len(ds)
+
+def _pack_feature_into(
+    dst: torch.Tensor, dst_idx: Any, arr_like: Any, feat_name: str
+) -> None:
+    arr = np.asarray(arr_like)
+    if feat_name in INT_FEATURE_KEYS:
+        arr = np.clip(arr, -32768, 32767).astype(np.int16, copy=False)
+    elif feat_name in _MASK_FEATURE_KEYS:
+        arr = (arr > 0.5).astype(np.uint8, copy=False)
+    else:
+        arr = np.clip(np.nan_to_num(arr, nan=0.0, posinf=65000.0, neginf=-65000.0), -65000.0, 65000.0).astype(
+            np.float16, copy=False
+        )
+    idx_ndim = len(dst_idx) if isinstance(dst_idx, tuple) else 1
+    if dst.ndim == idx_ndim:
+        scalar = arr.reshape(-1)[0]
+        dst[dst_idx] = int(scalar) if feat_name in INT_FEATURE_KEYS else float(scalar)
+    else:
+        dst[dst_idx].copy_(torch.from_numpy(np.ascontiguousarray(arr)))
+
+
+class CompactRLTensorStore:
+    """Single shared compact (fp16/int16/uint8) store across all ensemble members."""
+
+    def __init__(self, data: dict[str, Any], num_samples: int, device: torch.device) -> None:
+        self.data = data
+        self.num_samples = int(num_samples)
         self.device = device
-        if self.num_samples == 0:
-            self.data: dict[str, Any] = {}
-            return
-        collated = collate_rl_batch([ds[i] for i in range(self.num_samples)])
-        collated.pop("meta", None)
-        self.data = _move_batch(collated, device)
+
+    @classmethod
+    def from_samples(
+        cls,
+        all_samples: list[Any],
+        device: torch.device | None = None,
+    ) -> "CompactRLTensorStore":
+        target_dev = device if device is not None else torch.device("cpu")
+        n = len(all_samples)
+        if n == 0:
+            return cls({}, 0, target_dev)
+
+        first = all_samples[0]
+        max_k = 1
+        for s in all_samples:
+            cands = s.get("cand_states") or []
+            if len(cands) > max_k:
+                max_k = len(cands)
+
+        def _alloc_state_group(extra_dims: tuple[int, ...] = ()) -> dict[str, torch.Tensor]:
+            grp: dict[str, torch.Tensor] = {}
+            for name in FEATURE_KEYS:
+                shape = (n, *extra_dims, *np.asarray(first["state_before"][name]).shape)
+                grp[name] = torch.zeros(shape, dtype=_compact_storage_dtype(name))
+            return grp
+
+        data: dict[str, Any] = {
+            "state_before": _alloc_state_group(),
+            "afterstate": _alloc_state_group(),
+            "next_state": _alloc_state_group(),
+            "cand_states": _alloc_state_group((max_k,)),
+            "cand_mask": torch.zeros((n, max_k), dtype=torch.uint8),
+            "meta_feats": torch.zeros((n, META_FEAT_DIM), dtype=torch.float32),
+            "lock_feats": torch.zeros((n, LOCK_FEAT_DIM), dtype=torch.float32),
+            "action_type": torch.zeros((n,), dtype=torch.int16),
+            "cand_pos": torch.full((n,), -1, dtype=torch.int16),
+            "wave_reward": torch.zeros((n,), dtype=torch.float32),
+            "mc_return": torch.zeros((n,), dtype=torch.float32),
+            "done": torch.zeros((n,), dtype=torch.bool),
+            "truncated": torch.zeros((n,), dtype=torch.bool),
+            "next_survive": torch.zeros((n,), dtype=torch.float32),
+            "rem_waves": torch.zeros((n,), dtype=torch.float32),
+            "sample_weight": torch.ones((n,), dtype=torch.float32),
+        }
+
+        sb_d = data["state_before"]
+        af_d = data["afterstate"]
+        ns_d = data["next_state"]
+        cs_d = data["cand_states"]
+        cm_d = data["cand_mask"]
+        mf_d = data["meta_feats"]
+        lf_d = data["lock_feats"]
+        at_d = data["action_type"]
+        cp_d = data["cand_pos"]
+        wr_d = data["wave_reward"]
+        mc_d = data["mc_return"]
+        dn_d = data["done"]
+        tr_d = data["truncated"]
+        sv_d = data["next_survive"]
+        rw_d = data["rem_waves"]
+        sw_d = data["sample_weight"]
+
+        for i in range(n):
+            s = all_samples[i]
+            all_samples[i] = None  # Free Python dict incrementally while packing.
+            s_b = s["state_before"]
+            s_a = s["afterstate"]
+            s_n = s["next_state"]
+            for name in FEATURE_KEYS:
+                _pack_feature_into(sb_d[name], i, s_b[name], name)
+                _pack_feature_into(af_d[name], i, s_a[name], name)
+                _pack_feature_into(ns_d[name], i, s_n[name], name)
+            cands = s.get("cand_states") or []
+            n_cands = min(len(cands), max_k)
+            if n_cands > 0:
+                cm_d[i, :n_cands] = 1
+                for k_idx in range(n_cands):
+                    ck = cands[k_idx]
+                    for name in FEATURE_KEYS:
+                        _pack_feature_into(cs_d[name], (i, k_idx), ck[name], name)
+            mf_arr = np.asarray(s.get("meta_feats", np.zeros(META_FEAT_DIM, dtype=np.float32)), dtype=np.float32)
+            mf_d[i].copy_(torch.from_numpy(np.ascontiguousarray(mf_arr)))
+            lf_arr = np.asarray(s.get("lock_feats", np.zeros(LOCK_FEAT_DIM, dtype=np.float32)), dtype=np.float32)
+            lf_d[i].copy_(torch.from_numpy(np.ascontiguousarray(lf_arr)))
+            at_d[i] = int(s.get("action_type", 0))
+            cp_d[i] = int(s.get("cand_pos", -1))
+            wr_d[i] = float(s.get("wave_reward", 0.0))
+            mc_d[i] = float(s.get("mc_return", 0.0))
+            dn_d[i] = bool(s.get("done", False))
+            tr_d[i] = bool(s.get("truncated", False))
+            sv_d[i] = float(s.get("next_survive", 0.0))
+            rw_d[i] = float(s.get("rem_waves", 0.0))
+            sw_d[i] = float(s.get("sample_weight", 1.0))
+            if (i + 1) % 16384 == 0:
+                gc.collect()
+
+        gc.collect()
+        if target_dev.type == "cuda":
+            for key in list(data.keys()):
+                val = data[key]
+                if isinstance(val, dict):
+                    for sk in list(val.keys()):
+                        val[sk] = val[sk].to(device=target_dev)
+                else:
+                    data[key] = val.to(device=target_dev)
+            gc.collect()
+        return cls(data, n, target_dev)
 
     def iter_batches(
         self,
@@ -187,14 +337,50 @@ class GPUResidentBatchStore:
             return
         bsz = max(1, int(batch_size))
         if shuffle:
-            perm = torch.randperm(
-                self.num_samples, device=self.device, generator=generator
-            )
+            perm = torch.randperm(self.num_samples, device=self.device, generator=generator)
             for start in range(0, self.num_samples, bsz):
-                yield _slice_tree(self.data, perm[start : start + bsz])
+                yield _upcast_batch(_slice_tree(self.data, perm[start : start + bsz]))
         else:
             for start in range(0, self.num_samples, bsz):
-                yield _slice_tree(self.data, slice(start, min(self.num_samples, start + bsz)))
+                yield _upcast_batch(_slice_tree(self.data, slice(start, min(self.num_samples, start + bsz))))
+
+
+class IndexedBatchView:
+    """Zero-copy fold view over a shared ``CompactRLTensorStore``."""
+
+    def __init__(self, store: CompactRLTensorStore, indices: torch.Tensor) -> None:
+        self.store = store
+        self.indices = indices.to(device=store.device, dtype=torch.long)
+        self.num_samples = int(self.indices.numel())
+        self.device = store.device
+
+    def iter_batches(
+        self,
+        batch_size: int,
+        *,
+        shuffle: bool,
+        generator: torch.Generator | None = None,
+    ) -> Iterator[dict[str, Any]]:
+        if self.num_samples <= 0:
+            return
+        bsz = max(1, int(batch_size))
+        if shuffle:
+            perm = torch.randperm(self.num_samples, device=self.device, generator=generator)
+            order = self.indices[perm]
+        else:
+            order = self.indices
+        for start in range(0, self.num_samples, bsz):
+            batch_idx = order[start : min(self.num_samples, start + bsz)]
+            yield _upcast_batch(_slice_tree(self.store.data, batch_idx))
+
+
+class GPUResidentBatchStore(CompactRLTensorStore):
+    """Backward-compatible wrapper around ``CompactRLTensorStore``."""
+
+    def __init__(self, samples: Sequence[Mapping[str, Any]], device: torch.device) -> None:
+        buf = list(samples)
+        built = CompactRLTensorStore.from_samples(buf, device=device)
+        super().__init__(built.data, built.num_samples, built.device)
 
 
 def _evaluate(
@@ -220,15 +406,15 @@ def _evaluate(
         "aux_loss": zero.clone(),
     }
     seen = 0
-    is_gpu_store = isinstance(loader, GPUResidentBatchStore)
+    is_batch_store = isinstance(loader, (CompactRLTensorStore, IndexedBatchView))
     batch_iter = (
         loader.iter_batches(batch_size, shuffle=False)
-        if is_gpu_store
+        if is_batch_store
         else loader
     )
     with torch.no_grad():
         for raw_batch in batch_iter:
-            batch = raw_batch if is_gpu_store else _move_batch(raw_batch, device)
+            batch = raw_batch if (is_batch_store and loader.device == device) else _move_batch(raw_batch, device)
             _, metrics = compute_iql_loss(
                 model,
                 target_model,
@@ -261,6 +447,11 @@ def _arch_matches(saved_kwargs: Mapping[str, Any] | None, target_kwargs: Mapping
             return False
         if int(saved_kwargs[key]) != int(target_kwargs[key]):
             return False
+    # Legacy checkpoints omitted meta_feat_dim and used 8D advisor_score features.
+    saved_meta_dim = int(saved_kwargs.get("meta_feat_dim", 8))
+    target_meta_dim = int(target_kwargs.get("meta_feat_dim", META_FEAT_DIM))
+    if saved_meta_dim != target_meta_dim:
+        return False
     return True
 
 
@@ -276,8 +467,8 @@ def _load_init_state(
     if isinstance(saved_kwargs, Mapping) and not _arch_matches(saved_kwargs, model_kwargs):
         print(
             f"[train_rl] init_checkpoint arch mismatch "
-            f"(ckpt d={saved_kwargs.get('d_model')}/L={saved_kwargs.get('n_layers')}/H={saved_kwargs.get('n_heads')} "
-            f"vs target d={model_kwargs['d_model']}/L={model_kwargs['n_layers']}/H={model_kwargs['n_heads']}); "
+            f"(ckpt d={saved_kwargs.get('d_model')}/L={saved_kwargs.get('n_layers')}/H={saved_kwargs.get('n_heads')}/M={saved_kwargs.get('meta_feat_dim', 8)} "
+            f"vs target d={model_kwargs['d_model']}/L={model_kwargs['n_layers']}/H={model_kwargs['n_heads']}/M={model_kwargs.get('meta_feat_dim', META_FEAT_DIM)}); "
             f"training member {member_idx + 1} cleanly from scratch",
             flush=True,
         )
@@ -313,8 +504,8 @@ def _train_single_member(
     member_idx: int,
     ensemble_size: int,
     member_seed: int,
-    samples: Sequence[Mapping[str, Any]],
-    sim_samples: Sequence[Mapping[str, Any]],
+    train_view: IndexedBatchView,
+    val_view: IndexedBatchView,
     model_kwargs: dict[str, Any],
     device: torch.device,
     use_gpu_resident: bool,
@@ -327,239 +518,245 @@ def _train_single_member(
     _seed_everything(member_seed)
     t_member0 = time.perf_counter()
 
-    if ensemble_size > 1:
-        train_samples, val_samples = split_rl_transitions_by_run_kfold(
-            samples, fold_idx=member_idx, num_folds=ensemble_size
-        )
-    else:
-        train_samples, val_samples = split_rl_transitions_by_run(
-            samples, val_frac=0.15, seed=member_seed
-        )
-    if not train_samples:
-        train_samples = list(samples)
-    if not val_samples:
-        val_samples = list(train_samples)
-    # Append simulated Dyna transitions strictly to TRAIN only (100% real validation!).
-    if sim_samples:
-        train_samples = list(train_samples) + list(sim_samples)
-
     batch_size = max(1, int(args.batch_size))
-    train_gpu_store: GPUResidentBatchStore | None = None
-    val_gpu_store: GPUResidentBatchStore | None = None
-    if use_gpu_resident:
-        train_gpu_store = GPUResidentBatchStore(train_samples, device)
-        val_gpu_store = GPUResidentBatchStore(val_samples, device)
-        train_loader: Any = train_gpu_store
-        val_loader: Any = val_gpu_store
-    else:
-        train_loader = DataLoader(
-            RLTransitionDataset(train_samples),
-            batch_size=batch_size,
-            shuffle=True,
-            collate_fn=collate_rl_batch,
-            num_workers=0,
-        )
-        val_loader = DataLoader(
-            RLTransitionDataset(val_samples),
-            batch_size=batch_size,
-            shuffle=False,
-            collate_fn=collate_rl_batch,
-            num_workers=0,
-        )
-
-    gpu_gen: torch.Generator | None = None
-    if use_gpu_resident:
-        try:
-            gpu_gen = torch.Generator(device=device)
-            gpu_gen.manual_seed(member_seed)
-        except Exception:
-            gpu_gen = None
-
-    model = BuildRLNet(**model_kwargs).to(device)
-    loaded = _load_init_state(init_ckpt, model, model_kwargs, member_idx)
-    base_lr = float(args.lr)
-    lr_scale = max(0.05, min(1.0, float(getattr(args, "warmstart_lr_scale", 0.35))))
-    effective_lr = base_lr * lr_scale if loaded else base_lr
-    if loaded:
-        if ensemble_size > 1:
-            print(
-                f"[train_rl] member {member_idx + 1}/{ensemble_size} warm-started "
-                f"(effective_lr={effective_lr:.2e}, fixed_fold={member_idx}/{ensemble_size})",
-                flush=True,
-            )
-        else:
-            print(
-                f"[train_rl] warm-started from {getattr(args, 'init_checkpoint', '')} "
-                f"(effective_lr={effective_lr:.2e})",
-                flush=True,
-            )
-
-    target_model = BuildRLNet(**model_kwargs).to(device)
-    target_model.load_state_dict(model.state_dict())
-    target_model.eval()
-    for param in target_model.parameters():
-        param.requires_grad_(False)
-
-    optimizer = torch.optim.AdamW(
-        model.parameters(),
-        lr=effective_lr,
-        weight_decay=float(args.weight_decay),
-    )
-    epochs = max(1, int(args.epochs))
-    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
-        optimizer, T_max=max(1, epochs), eta_min=effective_lr * 0.05
-    )
-
+    model: BuildRLNet | None = None
+    target_model: BuildRLNet | None = None
+    optimizer: torch.optim.AdamW | None = None
+    scheduler: torch.optim.lr_scheduler.CosineAnnealingLR | None = None
+    num_train_out = int(train_view.num_samples)
+    num_val_out = int(val_view.num_samples)
     history: list[dict[str, Any]] = []
     best_val_loss = float("inf")
     best_epoch = 0
     best_metrics: dict[str, float] = {}
     best_sd: dict[str, torch.Tensor] | None = None
     latest_sd: dict[str, torch.Tensor] | None = None
-    ema = 0.995
-    patience = max(0, int(getattr(args, "patience", 8)))
-    no_improve = 0
+    effective_lr = float(args.lr)
 
-    for epoch in range(1, epochs + 1):
-        model.train()
-        zero_t = torch.zeros((), dtype=torch.float32, device=device)
-        running_t: dict[str, torch.Tensor] = {
-            "loss": zero_t.clone(),
-            "v_loss": zero_t.clone(),
-            "q_loss": zero_t.clone(),
-            "meta_loss": zero_t.clone(),
-            "rank_loss": zero_t.clone(),
-            "aux_loss": zero_t.clone(),
-        }
-        seen = 0
-        batch_iter = (
-            train_gpu_store.iter_batches(batch_size, shuffle=True, generator=gpu_gen)
-            if train_gpu_store is not None
-            else train_loader
-        )
-        for raw_batch in batch_iter:
-            batch = raw_batch if train_gpu_store is not None else _move_batch(raw_batch, device)
-            optimizer.zero_grad(set_to_none=True)
-            loss, metrics = compute_iql_loss(
-                model,
-                target_model,
-                batch,
-                tau=float(args.tau),
-                gamma=float(args.gamma),
-                return_scale=RETURN_SCALE,
-                return_tensor_metrics=True,
-            )
-            if use_gpu_resident:
-                loss.backward()
-                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-                optimizer.step()
+    try:
+        idx_gen: torch.Generator | None = None
+        try:
+            idx_gen = torch.Generator(device=train_view.device)
+            idx_gen.manual_seed(member_seed)
+        except Exception:
+            idx_gen = None
+
+        model = BuildRLNet(**model_kwargs).to(device)
+        loaded = _load_init_state(init_ckpt, model, model_kwargs, member_idx)
+        base_lr = float(args.lr)
+        lr_scale = max(0.05, min(1.0, float(getattr(args, "warmstart_lr_scale", 0.35))))
+        effective_lr = base_lr * lr_scale if loaded else base_lr
+        if loaded:
+            if ensemble_size > 1:
+                print(
+                    f"[train_rl] member {member_idx + 1}/{ensemble_size} warm-started "
+                    f"(effective_lr={effective_lr:.2e}, fixed_fold={member_idx}/{ensemble_size})",
+                    flush=True,
+                )
             else:
-                if not torch.isfinite(loss):
-                    optimizer.zero_grad(set_to_none=True)
-                    continue
-                loss.backward()
-                bad_grad = False
-                for param in model.parameters():
-                    if param.grad is not None and not torch.all(torch.isfinite(param.grad)):
-                        bad_grad = True
-                        break
-                if bad_grad:
-                    optimizer.zero_grad(set_to_none=True)
-                    continue
-                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-                optimizer.step()
+                print(
+                    f"[train_rl] warm-started from {getattr(args, 'init_checkpoint', '')} "
+                    f"(effective_lr={effective_lr:.2e})",
+                    flush=True,
+                )
 
-            with torch.no_grad():
-                for t_param, m_param in zip(
-                    target_model.parameters(), model.parameters()
-                ):
-                    t_param.data.mul_(ema).add_(m_param.data, alpha=1.0 - ema)
+        target_model = BuildRLNet(**model_kwargs).to(device)
+        target_model.load_state_dict(model.state_dict())
+        target_model.eval()
+        for param in target_model.parameters():
+            param.requires_grad_(False)
 
-            bsz = int(batch["wave_reward"].shape[0])
-            for key in running_t:
-                val = metrics.get(key)
-                if isinstance(val, torch.Tensor):
-                    running_t[key] = running_t[key] + torch.nan_to_num(
-                        val.to(dtype=torch.float32), nan=0.0, posinf=0.0, neginf=0.0
-                    ) * float(bsz)
-                elif val is not None:
-                    running_t[key] = running_t[key] + float(val) * float(bsz)
-            seen += bsz
-
-        scheduler.step()
-        denom = max(1, seen)
-        train_metrics = {
-            key: _safe_float(float(val.detach().cpu().item()) / denom)
-            for key, val in running_t.items()
-        }
         eval_kwargs: dict[str, Any] = {
             "tau": float(args.tau),
             "gamma": float(args.gamma),
             "return_scale": RETURN_SCALE,
+            "batch_size": batch_size,
         }
-        if isinstance(val_loader, GPUResidentBatchStore):
-            eval_kwargs["batch_size"] = batch_size
-        val_metrics = _evaluate(model, target_model, val_loader, device, **eval_kwargs)
-        val_loss = _safe_float(val_metrics.get("loss", 0.0), 0.0)
-        if not math.isfinite(val_loss):
-            val_loss = train_metrics["loss"]
-        history.append(
-            {
-                "epoch": epoch,
-                "train_loss": train_metrics["loss"],
-                "val_loss": val_loss,
-                "train_metrics": train_metrics,
-                "val_metrics": val_metrics,
-            }
-        )
-        prefix = (
-            f"[rl m={member_idx + 1}/{ensemble_size} ep {epoch}/{epochs}]"
-            if ensemble_size > 1
-            else f"[rl epoch {epoch}/{epochs}]"
-        )
-        if ensemble_size == 1 or epoch in (1, epochs) or val_loss < best_val_loss or best_epoch == 0:
-            print(
-                f"{prefix} train_loss={train_metrics['loss']:.4f} "
-                f"val_loss={val_loss:.4f} val_v={val_metrics['v_loss']:.4f} "
-                f"val_q={val_metrics['q_loss']:.4f} val_meta={val_metrics['meta_loss']:.4f} "
-                f"val_rank={val_metrics['rank_loss']:.4f}",
-                flush=True,
-            )
 
-        cpu_sd = {k: v.detach().cpu() for k, v in model.state_dict().items()}
-        latest_sd = cpu_sd
-        if ensemble_size == 1:
-            checkpoint_payload = {
-                "model_state_dict": cpu_sd,
+        # Epoch-0 real-validation regression guard when warm-starting.
+        if loaded:
+            init_val_metrics = _evaluate(model, target_model, val_view, device, **eval_kwargs)
+            init_val_loss = _safe_float(init_val_metrics.get("loss", float("inf")), float("inf"))
+            if math.isfinite(init_val_loss):
+                best_val_loss = init_val_loss
+                best_epoch = 0
+                best_metrics = dict(init_val_metrics)
+                best_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+                latest_sd = best_sd
+                print(
+                    f"[train_rl] member {member_idx + 1}/{ensemble_size} epoch 0 baseline "
+                    f"val_loss={init_val_loss:.4f} val_v={init_val_metrics['v_loss']:.4f} "
+                    f"val_q={init_val_metrics['q_loss']:.4f}",
+                    flush=True,
+                )
+
+        optimizer = torch.optim.AdamW(
+            model.parameters(),
+            lr=effective_lr,
+            weight_decay=float(args.weight_decay),
+        )
+        epochs = max(1, int(args.epochs))
+        scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
+            optimizer, T_max=max(1, epochs), eta_min=effective_lr * 0.05
+        )
+
+        ema = 0.995
+        patience = max(0, int(getattr(args, "patience", 8)))
+        no_improve = 0
+
+        for epoch in range(1, epochs + 1):
+            model.train()
+            zero_t = torch.zeros((), dtype=torch.float32, device=device)
+            running_t: dict[str, torch.Tensor] = {
+                "loss": zero_t.clone(),
+                "v_loss": zero_t.clone(),
+                "q_loss": zero_t.clone(),
+                "meta_loss": zero_t.clone(),
+                "rank_loss": zero_t.clone(),
+                "aux_loss": zero_t.clone(),
+            }
+            seen = 0
+            for raw_batch in train_view.iter_batches(batch_size, shuffle=True, generator=idx_gen):
+                batch = raw_batch if train_view.device == device else _move_batch(raw_batch, device)
+                optimizer.zero_grad(set_to_none=True)
+                loss, metrics = compute_iql_loss(
+                    model,
+                    target_model,
+                    batch,
+                    tau=float(args.tau),
+                    gamma=float(args.gamma),
+                    return_scale=RETURN_SCALE,
+                    return_tensor_metrics=True,
+                )
+                if use_gpu_resident:
+                    loss.backward()
+                    torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                    optimizer.step()
+                else:
+                    if not torch.isfinite(loss):
+                        optimizer.zero_grad(set_to_none=True)
+                        continue
+                    loss.backward()
+                    bad_grad = False
+                    for param in model.parameters():
+                        if param.grad is not None and not torch.all(torch.isfinite(param.grad)):
+                            bad_grad = True
+                            break
+                    if bad_grad:
+                        optimizer.zero_grad(set_to_none=True)
+                        continue
+                    torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                    optimizer.step()
+
+                with torch.no_grad():
+                    for t_param, m_param in zip(
+                        target_model.parameters(), model.parameters()
+                    ):
+                        t_param.data.mul_(ema).add_(m_param.data, alpha=1.0 - ema)
+
+                bsz = int(batch["wave_reward"].shape[0])
+                for key in running_t:
+                    val = metrics.get(key)
+                    if isinstance(val, torch.Tensor):
+                        running_t[key] = running_t[key] + torch.nan_to_num(
+                            val.to(dtype=torch.float32), nan=0.0, posinf=0.0, neginf=0.0
+                        ) * float(bsz)
+                    elif val is not None:
+                        running_t[key] = running_t[key] + float(val) * float(bsz)
+                seen += bsz
+
+            scheduler.step()
+            denom = max(1, seen)
+            train_metrics = {
+                key: _safe_float(float(val.detach().cpu().item()) / denom)
+                for key, val in running_t.items()
+            }
+            val_metrics = _evaluate(model, target_model, val_view, device, **eval_kwargs)
+            val_loss = _safe_float(val_metrics.get("loss", 0.0), 0.0)
+            if not math.isfinite(val_loss):
+                val_loss = train_metrics["loss"]
+            history.append(
+                {
+                    "epoch": epoch,
+                    "train_loss": train_metrics["loss"],
+                    "val_loss": val_loss,
+                    "train_metrics": train_metrics,
+                    "val_metrics": val_metrics,
+                }
+            )
+            prefix = (
+                f"[rl m={member_idx + 1}/{ensemble_size} ep {epoch}/{epochs}]"
+                if ensemble_size > 1
+                else f"[rl epoch {epoch}/{epochs}]"
+            )
+            if ensemble_size == 1 or epoch in (1, epochs) or val_loss < best_val_loss or best_sd is None:
+                print(
+                    f"{prefix} train_loss={train_metrics['loss']:.4f} "
+                    f"val_loss={val_loss:.4f} val_v={val_metrics['v_loss']:.4f} "
+                    f"val_q={val_metrics['q_loss']:.4f} val_meta={val_metrics['meta_loss']:.4f} "
+                    f"val_rank={val_metrics['rank_loss']:.4f}",
+                    flush=True,
+                )
+
+            cpu_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+            latest_sd = cpu_sd
+            if ensemble_size == 1:
+                checkpoint_payload = {
+                    "model_state_dict": cpu_sd,
+                    "model_kwargs": dict(model_kwargs),
+                    "epoch": int(epoch),
+                    "val_loss": float(val_loss),
+                    "val_v_loss": _safe_float(val_metrics.get("v_loss", 0.0)),
+                    "val_q_loss": _safe_float(val_metrics.get("q_loss", 0.0)),
+                    "val_metrics": dict(val_metrics),
+                    "dataset_stats": dataset_stats,
+                    "reward_gamma": float(args.gamma),
+                    "return_scale": RETURN_SCALE,
+                }
+                _atomic_torch_save(checkpoint_payload, latest_path)
+
+            if val_loss < best_val_loss or best_sd is None:
+                best_val_loss = val_loss
+                best_epoch = epoch
+                best_metrics = dict(val_metrics)
+                best_sd = cpu_sd
+                if ensemble_size == 1:
+                    _atomic_torch_save(checkpoint_payload, best_path)
+                no_improve = 0
+            else:
+                no_improve += 1
+                if patience > 0 and no_improve >= patience:
+                    print(
+                        f"[train_rl] member {member_idx + 1}/{ensemble_size} early stopping at epoch {epoch} "
+                        f"(best_epoch={best_epoch}, best_val_loss={best_val_loss:.4f})",
+                        flush=True,
+                    )
+                    break
+
+        if best_sd is None:
+            best_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+        if latest_sd is None:
+            latest_sd = best_sd
+        # Ensure single-member warm-start regression guard keeps pre-round best checkpoint on disk.
+        if ensemble_size == 1 and loaded and best_epoch == 0:
+            guard_payload = {
+                "model_state_dict": best_sd,
                 "model_kwargs": dict(model_kwargs),
-                "epoch": int(epoch),
-                "val_loss": float(val_loss),
-                "val_v_loss": _safe_float(val_metrics.get("v_loss", 0.0)),
-                "val_q_loss": _safe_float(val_metrics.get("q_loss", 0.0)),
-                "val_metrics": dict(val_metrics),
+                "epoch": 0,
+                "val_loss": float(best_val_loss),
+                "val_v_loss": _safe_float(best_metrics.get("v_loss", 0.0)),
+                "val_q_loss": _safe_float(best_metrics.get("q_loss", 0.0)),
+                "val_metrics": dict(best_metrics),
                 "dataset_stats": dataset_stats,
                 "reward_gamma": float(args.gamma),
                 "return_scale": RETURN_SCALE,
             }
-            _atomic_torch_save(checkpoint_payload, latest_path)
-
-        if val_loss < best_val_loss or best_epoch == 0:
-            best_val_loss = val_loss
-            best_epoch = epoch
-            best_metrics = dict(val_metrics)
-            best_sd = cpu_sd
-            if ensemble_size == 1:
-                _atomic_torch_save(checkpoint_payload, best_path)
-            no_improve = 0
-        else:
-            no_improve += 1
-            if patience > 0 and no_improve >= patience:
-                print(
-                    f"[train_rl] member {member_idx + 1}/{ensemble_size} early stopping at epoch {epoch} "
-                    f"(best_epoch={best_epoch}, best_val_loss={best_val_loss:.4f})",
-                    flush=True,
-                )
-                break
+            _atomic_torch_save(guard_payload, best_path)
+    finally:
+        del model, target_model, optimizer, scheduler
+        gc.collect()
+        if device.type == "cuda" and torch.cuda.is_available():
+            torch.cuda.empty_cache()
 
     elapsed_sec = time.perf_counter() - t_member0
     if ensemble_size > 1:
@@ -568,10 +765,6 @@ def _train_single_member(
             f"(best_epoch={best_epoch}, best_val={best_val_loss:.4f})",
             flush=True,
         )
-    if best_sd is None:
-        best_sd = {k: v.detach().cpu() for k, v in model.state_dict().items()}
-    if latest_sd is None:
-        latest_sd = best_sd
     return {
         "best_sd": best_sd,
         "latest_sd": latest_sd,
@@ -579,8 +772,8 @@ def _train_single_member(
         "best_val_loss": _safe_float(best_val_loss),
         "best_metrics": best_metrics,
         "history": history,
-        "num_train_samples": len(train_samples),
-        "num_val_samples": len(val_samples),
+        "num_train_samples": num_train_out,
+        "num_val_samples": num_val_out,
         "elapsed_sec": elapsed_sec,
         "effective_lr": float(effective_lr),
     }
@@ -615,7 +808,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
         s["sample_weight"] = 1.0
 
     sim_dirs = list(getattr(args, "sim_dirs", None) or [])
-    sim_weight = max(0.0, float(getattr(args, "sim_weight", 0.35)))
+    sim_weight = max(0.0, float(getattr(args, "sim_weight", 0.20)))
     sim_samples: list[dict[str, Any]] = []
     if sim_dirs and sim_weight > 0.0:
         sim_loaded, sim_stats = load_rl_transitions(
@@ -647,6 +840,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
         "n_heads": int(n_heads),
         "n_layers": int(n_layers),
         "dropout": float(args.dropout),
+        "meta_feat_dim": int(META_FEAT_DIM),
     }
 
     init_ckpt: Mapping[str, Any] | None = None
@@ -662,26 +856,106 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
     best_path = out_dir / "rl_agent_best.pt"
     latest_path = out_dir / "rl_agent_latest.pt"
     batch_size = max(1, int(args.batch_size))
+    num_sim_samples = len(sim_samples)
+
+    # Compute deterministic run-level fold IDs once (-1 = Dyna sim, strictly train-only!).
+    real_run_ids: list[str] = []
+    seen_rids: set[str] = set()
+    sample_rids: list[str] = []
+    for s in samples:
+        rid = str(s.get("run_id") if s.get("run_id") is not None else (s.get("meta") or {}).get("run_id", "unknown"))
+        sample_rids.append(rid)
+        if rid not in seen_rids:
+            seen_rids.add(rid)
+            real_run_ids.append(rid)
+
+    n_real = len(samples)
+    fold_ids = np.full((n_real + num_sim_samples,), -1, dtype=np.int32)
+    if ensemble_size > 1:
+        sorted_rids = sorted(real_run_ids)
+        rid_to_fold = {
+            rid: (zlib.crc32(rid.encode("utf-8")) & 0xFFFFFFFF) % ensemble_size
+            for rid in real_run_ids
+        }
+        unique_folds = set(rid_to_fold.values())
+        for i, rid in enumerate(sample_rids):
+            fold_ids[i] = rid_to_fold[rid]
+        fold_fallback_map = {
+            f: sorted_rids[f % max(1, len(sorted_rids))] for f in range(ensemble_size)
+        } if len(real_run_ids) > 1 and len(unique_folds) < ensemble_size else {}
+    else:
+        fold_fallback_map = {}
+        if len(real_run_ids) <= 1:
+            fold_ids[:n_real] = 0
+        else:
+            shuffled = list(real_run_ids)
+            random.Random(seed).shuffle(shuffled)
+            n_val = max(1, min(len(real_run_ids) - 1, int(round(len(real_run_ids) * 0.15))))
+            val_set = set(shuffled[:n_val])
+            for i, rid in enumerate(sample_rids):
+                fold_ids[i] = 0 if rid in val_set else 1
+
+    # Pack ALL transitions ONCE into a compact fp16/int16/uint8 store and release Python dicts.
+    all_samples: list[Any] = list(samples)
+    if sim_samples:
+        all_samples.extend(sim_samples)
+    del samples, sim_samples, sample_rids
+    gc.collect()
+
+    store_device = device if use_gpu_resident else torch.device("cpu")
+    shared_store = CompactRLTensorStore.from_samples(all_samples, device=store_device)
+    del all_samples
+    gc.collect()
+    fold_t = torch.from_numpy(fold_ids).to(device=store_device, dtype=torch.int32)
 
     members: list[dict[str, Any]] = []
-    for m_idx in range(ensemble_size):
-        member_seed = seed + 1009 * m_idx
-        res = _train_single_member(
-            member_idx=m_idx,
-            ensemble_size=ensemble_size,
-            member_seed=member_seed,
-            samples=samples,
-            sim_samples=sim_samples,
-            model_kwargs=model_kwargs,
-            device=device,
-            use_gpu_resident=use_gpu_resident,
-            args=args,
-            init_ckpt=init_ckpt,
-            dataset_stats=dataset_stats,
-            best_path=best_path,
-            latest_path=latest_path,
-        )
-        members.append(res)
+    try:
+        for m_idx in range(ensemble_size):
+            member_seed = seed + 1009 * m_idx
+            if ensemble_size > 1:
+                if len(real_run_ids) <= 1:
+                    val_idx = torch.arange(n_real, device=store_device, dtype=torch.long)
+                    train_idx = torch.arange(shared_store.num_samples, device=store_device, dtype=torch.long)
+                else:
+                    val_mask = fold_t == m_idx
+                    if int(val_mask.sum().item()) == 0 or int(val_mask.sum().item()) >= n_real:
+                        fallback_rid = fold_fallback_map.get(m_idx, real_run_ids[m_idx % len(real_run_ids)])
+                        # Re-select single deterministic run ID via fold fallback (all real).
+                        val_mask = torch.zeros_like(fold_t, dtype=torch.bool)
+                        val_mask[: min(1, n_real)] = True
+                    train_mask = ~val_mask
+                    val_idx = torch.nonzero(val_mask, as_tuple=False).squeeze(1)
+                    train_idx = torch.nonzero(train_mask, as_tuple=False).squeeze(1)
+            else:
+                if len(real_run_ids) <= 1:
+                    val_idx = torch.arange(n_real, device=store_device, dtype=torch.long)
+                    train_idx = torch.arange(shared_store.num_samples, device=store_device, dtype=torch.long)
+                else:
+                    val_mask = fold_t == 0
+                    train_mask = ~val_mask
+                    val_idx = torch.nonzero(val_mask, as_tuple=False).squeeze(1)
+                    train_idx = torch.nonzero(train_mask, as_tuple=False).squeeze(1)
+            res = _train_single_member(
+                member_idx=m_idx,
+                ensemble_size=ensemble_size,
+                member_seed=member_seed,
+                train_view=IndexedBatchView(shared_store, train_idx),
+                val_view=IndexedBatchView(shared_store, val_idx),
+                model_kwargs=model_kwargs,
+                device=device,
+                use_gpu_resident=use_gpu_resident,
+                args=args,
+                init_ckpt=init_ckpt,
+                dataset_stats=dataset_stats,
+                best_path=best_path,
+                latest_path=latest_path,
+            )
+            members.append(res)
+    finally:
+        del shared_store, fold_t
+        gc.collect()
+        if device.type == "cuda" and torch.cuda.is_available():
+            torch.cuda.empty_cache()
 
     if ensemble_size > 1:
         member_val_losses = [m["best_val_loss"] for m in members]
@@ -735,6 +1009,10 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
         num_val = rep_member["num_val_samples"]
 
     train_wall_sec = time.perf_counter() - t_start
+    del init_ckpt, members
+    gc.collect()
+    if device.type == "cuda" and torch.cuda.is_available():
+        torch.cuda.empty_cache()
     summary = {
         "episodes_dirs": [str(d) for d in episodes_dirs],
         "out_dir": str(out_dir),
@@ -757,11 +1035,12 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
         "gamma": float(args.gamma),
         "dropout": float(args.dropout),
         "d_model": int(model_kwargs["d_model"]),
+        "meta_feat_dim": int(META_FEAT_DIM),
         "seed": seed,
         "num_train_samples": num_train,
         "num_val_samples": num_val,
-        "num_sim_samples": len(sim_samples),
-        "sim_weight": float(sim_weight) if sim_samples else 0.0,
+        "num_sim_samples": num_sim_samples,
+        "sim_weight": float(sim_weight) if num_sim_samples > 0 else 0.0,
         "best_epoch": int(best_epoch),
         "best_val_loss": _safe_float(best_val_loss),
         "best_val_v_loss": _safe_float(best_metrics.get("v_loss", 0.0)),

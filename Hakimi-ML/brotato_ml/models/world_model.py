@@ -244,6 +244,7 @@ def load_combat_wave_samples(
 
         runs_used += 1
 
+    max_reliable_wave, wave_outcome_counts = compute_max_reliable_wave(samples)
     stats = {
         "runs_used": runs_used,
         "runs_skipped_danger": runs_skipped_danger,
@@ -251,8 +252,43 @@ def load_combat_wave_samples(
         "total_waves": len(samples),
         "survive_rate": survive_count / max(1, len(samples)),
         "wave_counts": {str(k): v for k, v in sorted(wave_counts.items())},
+        "wave_outcome_counts": wave_outcome_counts,
+        "max_reliable_wave": int(max_reliable_wave),
     }
     return samples, stats
+
+
+def compute_max_reliable_wave(
+    samples: Sequence[Mapping[str, Any]],
+    *,
+    min_samples: int = 100,
+    min_deaths: int = 20,
+    min_wave: int = 8,
+    max_wave: int = 20,
+) -> tuple[int, dict[str, dict[str, int]]]:
+    """Find the highest wave with sufficient total and death observations."""
+    counts: dict[int, dict[str, int]] = {}
+    for s in samples:
+        w = int(s.get("wave", 0))
+        if w < 1 or w > max_wave:
+            continue
+        entry = counts.setdefault(w, {"total": 0, "survived": 0, "died": 0})
+        entry["total"] += 1
+        if float(s.get("survived", 0.0)) > 0.5:
+            entry["survived"] += 1
+        else:
+            entry["died"] += 1
+
+    cutoff = int(max_wave)
+    for w in range(1, int(max_wave) + 1):
+        if w < 5:
+            continue
+        entry = counts.get(w, {"total": 0, "survived": 0, "died": 0})
+        if entry["total"] < int(min_samples) or entry["died"] < int(min_deaths):
+            cutoff = w - 1
+            break
+    cutoff = max(int(min_wave), min(int(max_wave), cutoff))
+    return int(cutoff), {str(k): counts[k] for k in sorted(counts)}
 
 
 def split_wave_samples_train_val_test(

@@ -19,6 +19,7 @@ from ..features import (
 )
 
 
+META_FEAT_DIM = 6
 LOCK_FEAT_DIM = 6
 
 
@@ -61,6 +62,7 @@ class BuildRLNet(nn.Module):
         n_layers: int = 1,
         dim_feedforward: int | None = None,
         dropout: float = 0.20,
+        meta_feat_dim: int = META_FEAT_DIM,
     ) -> None:
         super().__init__()
         if num_augments < 0:
@@ -74,6 +76,7 @@ class BuildRLNet(nn.Module):
         self.feat_dim = int(feat_dim)
         self.d_model = int(d_model)
         self.dropout = float(dropout)
+        self.meta_feat_dim = int(meta_feat_dim)
         self.vocab_size = self.num_augments + 2
         ff_dim = int(dim_feedforward) if dim_feedforward is not None else d_model * 2
 
@@ -126,9 +129,9 @@ class BuildRLNet(nn.Module):
         self.survive_head = nn.Linear(d_model, 1)
         self.rem_waves_head = nn.Linear(d_model, 1)
 
-        # Learned meta-action network: [state_h, meta_feats(8)] -> 4 Q-values.
+        # Learned meta-action network: [state_h, meta_feats] -> 4 Q-values.
         self.meta_mlp = nn.Sequential(
-            nn.Linear(d_model + 8, d_model),
+            nn.Linear(d_model + self.meta_feat_dim, d_model),
             nn.GELU(),
             nn.LayerNorm(d_model),
         )
@@ -344,7 +347,13 @@ def compute_iql_loss(
         t_next = target_model(batch["next_state"])
         v_next = torch.where(done, torch.zeros_like(mc_scaled), t_next["v"])
         td_target = r_scaled + float(gamma) * v_next
-        q_target = 0.5 * td_target + 0.5 * mc_scaled
+        truncated_raw = batch.get("truncated")
+        if truncated_raw is not None:
+            truncated = truncated_raw.to(device=out_s["v"].device).bool()
+            q_target = torch.where(truncated, td_target, 0.5 * td_target + 0.5 * mc_scaled)
+        else:
+            truncated = None
+            q_target = 0.5 * td_target + 0.5 * mc_scaled
 
         q_det = torch.minimum(t_a["q1"], t_a["q2"])
         target_meta = target_model.score_meta_action(t_s["state_h"], meta_feats)
@@ -442,7 +451,15 @@ def compute_iql_loss(
             rem_target.to(dtype=out_s["rem_waves"].dtype).clamp_min(0.0),
             reduction="none",
         )
-        aux_loss = aux_loss + 0.05 * ((rem_per * sw_norm).mean() if sw_norm is not None else rem_per.mean())
+        if truncated is not None:
+            rem_mask = (~truncated).to(dtype=rem_per.dtype)
+            if sw_norm is not None:
+                rem_w = rem_mask * sw_norm
+                aux_loss = aux_loss + 0.05 * ((rem_per * rem_w).sum() / rem_w.sum().clamp_min(1.0))
+            else:
+                aux_loss = aux_loss + 0.05 * ((rem_per * rem_mask).sum() / rem_mask.sum().clamp_min(1.0))
+        else:
+            aux_loss = aux_loss + 0.05 * ((rem_per * sw_norm).mean() if sw_norm is not None else rem_per.mean())
 
     total = v_loss + q_loss + meta_loss + 0.5 * rank_loss + aux_loss
     total = torch.nan_to_num(total, nan=0.0, posinf=0.0, neginf=0.0)
@@ -480,6 +497,7 @@ def compute_iql_loss(
 __all__ = [
     "BuildRLNet",
     "LOCK_FEAT_DIM",
+    "META_FEAT_DIM",
     "compute_iql_loss",
     "expectile_loss",
 ]

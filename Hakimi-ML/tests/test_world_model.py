@@ -20,6 +20,7 @@ if str(ROOT) not in sys.path:
 from brotato_ml.catalog import load_catalog
 from brotato_ml.models.world_model import (
     CombatWorldModel,
+    compute_max_reliable_wave,
     compute_world_model_loss,
     load_combat_wave_samples,
     roc_auc_score,
@@ -165,6 +166,18 @@ class TestWaveProfilesAndWorldModel(unittest.TestCase):
         self.assertEqual(len(tr) + len(va) + len(te), 100)
         ftr, fva = split_wave_samples_kfold([{"run_id": f"id-{i}"} for i in range(50)], 0, 5)
         self.assertEqual({x["run_id"] for x in ftr} & {x["run_id"] for x in fva}, set())
+
+    def test_5_compute_max_reliable_wave(self):
+        synth = []
+        for w in range(1, 21):
+            tot = 150 if w <= 11 else (90 if w == 12 else 50)
+            died = 30 if w <= 11 else (22 if w == 12 else 5)
+            for i in range(tot):
+                synth.append({"wave": w, "survived": 0.0 if i < died else 1.0})
+        cutoff, counts = compute_max_reliable_wave(synth, min_samples=100, min_deaths=20, min_wave=8, max_wave=20)
+        self.assertEqual(cutoff, 11)
+        self.assertEqual(counts["11"]["total"], 150)
+        self.assertEqual(counts["11"]["died"], 30)
 
 
 if __name__ == "__main__":

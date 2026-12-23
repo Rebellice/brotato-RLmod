@@ -660,7 +660,7 @@ class TestRLDataset(unittest.TestCase):
         with_cands = [s for s in samples if len(s["cand_states"]) >= 2]
         self.assertGreater(len(with_cands), 0)
         for sample in samples[:10]:
-            self.assertEqual(sample["meta_feats"].shape, (8,))
+            self.assertEqual(sample["meta_feats"].shape, (6,))
             self.assertTrue(np.all(np.isfinite(sample["meta_feats"])))
             self.assertIsInstance(sample["action_type"], int)
             self.assertIsInstance(sample["done"], bool)
@@ -669,10 +669,16 @@ class TestRLDataset(unittest.TestCase):
             {"reroll_price": 0, "rerolls_left": 4, "rerolls_used": 2, "offers": [{"advisor_score": 2.0}]},
             {"gold": 100, "wave": 10},
         )
-        self.assertEqual(meta.shape, (8,))
+        meta_no_adv = extract_meta_feats(
+            {"reroll_price": 0, "rerolls_left": 4, "rerolls_used": 2, "offers": [{"advisor_score": -999.0}]},
+            {"gold": 100, "wave": 10},
+        )
+        self.assertEqual(meta.shape, (6,))
         self.assertTrue(np.all(np.isfinite(meta)))
+        np.testing.assert_allclose(meta, meta_no_adv, atol=1e-7)
         self.assertAlmostEqual(float(meta[0]), 0.5, places=5)
-        self.assertAlmostEqual(float(meta[7]), 1.0, places=5)
+        self.assertAlmostEqual(float(meta[4]), 0.5, places=5)
+        self.assertAlmostEqual(float(meta[5]), 1.0, places=5)
 
         train, val = split_rl_transitions_by_run(samples, val_frac=0.25, seed=42)
         train_ids = {s["run_id"] for s in train}
