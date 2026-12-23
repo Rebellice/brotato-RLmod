@@ -140,6 +140,14 @@ class HakimiMLServer:
                 target_chars=self.target_chars,
                 target_danger=self.target_danger,
             )
+        elif self.mode == "pasha":
+            from .policies.pasha_policy import PurePashaPolicy
+
+            self.policy = PurePashaPolicy(
+                target_chars=self.target_chars,
+                target_danger=self.target_danger,
+                explore_weapons=self.explore_weapons,
+            )
         elif self.mode in ("neural_collect", "eval"):
             from .policies.neural_policy import NeuralAfterstatePolicy
 
@@ -800,7 +808,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--mode",
         default="collect",
-        choices=["collect", "eval", "neural_collect", "rl_collect", "rl_eval"],
+        choices=["collect", "pasha", "eval", "neural_collect", "rl_collect", "rl_eval"],
     )
     parser.add_argument("--checkpoint", default=None)
     parser.add_argument("--prior-blend", dest="prior_blend", type=float, default=0.20)

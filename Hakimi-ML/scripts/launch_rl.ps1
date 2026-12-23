@@ -12,6 +12,10 @@ $ExePath = 'C:\XboxGames\Brotato\Brotato.exe'
 $RuntimeCfg = Join-Path $MLRoot 'runtime_config.json'
 $NoTexPck = Join-Path $MLRoot 'no_textures.pck'
 $UserCfg = Join-Path $env:APPDATA 'Brotato\hakimi_ml.json'
+$NoHexReplayDir = Join-Path $MLRoot 'data_rl\replay_nohex_pasha'
+$NoHexOutDir = Join-Path $MLRoot 'checkpoints_rl_nohex'
+$NoHexBestCkpt = Join-Path $NoHexOutDir 'rl_agent_best.pt'
+$Stage1TargetRuns = 150
 
 function Stop-XboxBrotatoOnly {
     $xbox = @(Get-CimInstance Win32_Process -Filter "Name='Brotato.exe'" -ErrorAction SilentlyContinue | Where-Object {
@@ -73,140 +77,217 @@ function Read-DoubleDefault([string]$Prompt, [double]$Default, [double]$Min, [do
     return $Default
 }
 
-$d6Count = 0
-$d6Dir = Join-Path $MLRoot 'data_rl\replay'
-if (Test-Path $d6Dir) {
-    $d6Count = @(Get-ChildItem -Path $d6Dir -Filter '*.jsonl' -Recurse -ErrorAction SilentlyContinue).Count
+function Get-CompletedRuns([string]$DirPath, [int]$Danger) {
+    if (-not (Test-Path $DirPath)) {
+        return 0
+    }
+    try {
+        $code = "import sys; from pathlib import Path; sys.path.insert(0, r'$MLRoot'); sys.path.insert(0, r'$MLRoot\scripts'); import rl_loop; print(rl_loop.count_completed_matching(Path(r'$DirPath'), $Danger))"
+        $out = & python -c $code 2>$null
+        $n = 0
+        if ($null -ne $out -and [int]::TryParse(("$out").Trim(), [ref]$n)) {
+            return $n
+        }
+    } catch {
+    }
+    return 0
 }
-$d8Count = 0
-$d8Dir = Join-Path $MLRoot 'data_rl\replay_d8'
-if (Test-Path $d8Dir) {
-    $d8Count = @(Get-ChildItem -Path $d8Dir -Filter '*.jsonl' -Recurse -ErrorAction SilentlyContinue).Count
+
+function Ensure-NoTexPck {
+    if (-not (Test-Path $NoTexPck)) {
+        Write-Host '[准备] 未检测到 no_textures.pck，正在自动生成 1x1 假贴图覆盖包...' -ForegroundColor Yellow
+        if (-not $DryRun) {
+            Push-Location $MLRoot
+            try {
+                & python scripts/build_no_textures_pck.py
+                if ($LASTEXITCODE -ne 0) {
+                    throw "build_no_textures_pck.py 失败 (exit=$LASTEXITCODE)"
+                }
+            } finally {
+                Pop-Location
+            }
+        }
+    }
 }
+
+$noHexCompleted = Get-CompletedRuns $NoHexReplayDir 6
+$d6Count = Get-CompletedRuns (Join-Path $MLRoot 'data_rl\replay') 6
+$d8Count = Get-CompletedRuns (Join-Path $MLRoot 'data_rl\replay_d8') 8
+$hasNoHexCkpt = if (Test-Path $NoHexBestCkpt) { '已就绪' } else { '未生成' }
 
 Write-Host ''
 Write-Host '============================================================' -ForegroundColor Cyan
-Write-Host '   Hakimi-ML 土豆兄弟 AlphaArk+Dyna 离线->在线强化学习启动器' -ForegroundColor Cyan
-Write-Host '   异步双工: CPU常驻多开实机 + RX 9070 XT 世界模型模拟推演 + 5集成热更新' -ForegroundColor DarkCyan
+Write-Host '   Hakimi-ML 土豆兄弟 两阶段课程学习 RL 启动器' -ForegroundColor Cyan
+Write-Host '   阶段1: 关海克斯 + 纯 Pasha 示范采满 150 局并预训练 6D 底座' -ForegroundColor DarkCyan
+Write-Host '   阶段2: 开海克斯 + 撤掉 Pasha + 底座热启动微调 + Dyna 推演' -ForegroundColor DarkCyan
 Write-Host '============================================================' -ForegroundColor Cyan
-Write-Host ("当前已累计回放: Danger 6 = {0} 个文件 | Danger 8 = {1} 个文件" -f $d6Count, $d8Count)
+Write-Host ("当前进度: 阶段1(无海克斯Pasha) = {0}/{1} 局 [底座:{2}] | 阶段2(海克斯D6) = {3} 局 | 海克斯D8 = {4} 局" -f $noHexCompleted, $Stage1TargetRuns, $hasNoHexCkpt, $d6Count, $d8Count)
 Write-Host ''
-Write-Host '  [1] 边玩边训（推荐，直接回车） : 4 并发 × 6x | Danger 6 | 10 轮×12 局 (~1 GB 显存)'
-Write-Host '  [2] 挂机全速（离开电脑/通宵）   : 6 并发 × 6x | Danger 6 | 25 轮×16 局 (~2 GB 显存, 高吞吐不抢核)'
-Write-Host '  [3] 海克斯污染挑战（Danger 8）  : 6 并发 × 6x | Danger 8 | 15 轮×12 局 (独立经验池)'
-Write-Host '  [4] 自定义参数'
+Write-Host '  [1] 阶段1 · 无海克斯 + 纯 Pasha（默认，直接回车） : 6 并发 × 6x | Danger 6 | 断点续采至 150 局 + 自动预训练底座'
+Write-Host '  [2] 阶段2 · 开海克斯 + 撤掉 Pasha 自进化         : 6 并发 × 6x | Danger 6 | 25 轮×16 局 (独立海克斯池 + 世界模型)'
+Write-Host '  [3] 阶段2 · 边玩边训（轻量版）                   : 4 并发 × 6x | Danger 6 | 10 轮×12 局 (~1 GB 显存)'
+Write-Host '  [4] 海克斯污染挑战（Danger 8）                   : 6 并发 × 6x | Danger 8 | 15 轮×12 局 (独立经验池)'
+Write-Host '  [5] 自定义参数'
 Write-Host ''
 
 $choice = $Preset.Trim()
 if ([string]::IsNullOrWhiteSpace($choice)) {
-    $rawChoice = Read-Host '请选择模式编号 [1-4，默认 1]'
+    $rawChoice = Read-Host '请选择模式编号 [1-5，默认 1]'
     $choice = if ($null -eq $rawChoice) { '1' } else { $rawChoice.Trim() }
     if ([string]::IsNullOrWhiteSpace($choice)) {
         $choice = '1'
     }
 }
 
-$workers = 4
-$timeScale = 6.0
-$danger = 6
-$rounds = 10
-$runsPerRound = 12
-$dynaSimRuns = 200
+$logDir = Join-Path $MLRoot 'logs'
+$stageCommands = @()
+$stageLabels = @()
+$logTag = 'd6'
+
+if ($choice -notin @('1', '2', '3', '4', '5')) {
+    Write-Host ("未知选项 '{0}'，自动使用默认模式 [1]。" -f $choice) -ForegroundColor Yellow
+    $choice = '1'
+}
 
 switch ($choice) {
     '1' {
-        $workers = 4; $timeScale = 6.0; $danger = 6; $rounds = 10; $runsPerRound = 12; $dynaSimRuns = 200
-    }
-    '2' {
-        $workers = 6; $timeScale = 6.0; $danger = 6; $rounds = 25; $runsPerRound = 16; $dynaSimRuns = 200
-    }
-    '3' {
-        $workers = 6; $timeScale = 6.0; $danger = 8; $rounds = 15; $runsPerRound = 12; $dynaSimRuns = 0
-    }
-    '4' {
-        $workers = Read-IntDefault '并发 Worker 数 (1-12)' 6 1 12
-        $danger = Read-IntDefault '目标难度 Danger (5-8)' 6 5 8
-        $rounds = Read-IntDefault '在线自进化轮数 Rounds' 15 1 100
-        $runsPerRound = Read-IntDefault '每轮采集局数 Runs/Round' 12 1 100
-        $timeScale = Read-DoubleDefault '物理加速倍率 TimeScale (1-20)' 6.0 1.0 20.0
-        $dynaSimRuns = Read-IntDefault '每轮 Dyna 模拟推演局数 (0=关闭)' 200 0 2000
+        $workers = 6; $timeScale = 6.0; $danger = 6
+        $needRuns = [math]::Max(0, $Stage1TargetRuns - $noHexCompleted)
+        $logTag = 'stage1_nohex_pasha'
+        if ($needRuns -gt 0) {
+            $collectArgs = @(
+                '-u', 'scripts/start_collect.py',
+                '--port', '18765',
+                '--time-scale', ($timeScale.ToString([System.Globalization.CultureInfo]::InvariantCulture)),
+                '--danger', "$danger",
+                '--mode', 'pasha',
+                '--epsilon', '0.0',
+                '--temperature', '0.0',
+                '--data-dir', 'data_rl/replay_nohex_pasha',
+                '--max-runs', "$needRuns",
+                '--exe', $ExePath,
+                '--workers', "$workers",
+                '--fast-headless',
+                '--no-hextech',
+                '--watchdog-sec', '75'
+            )
+            $stageLabels += "阶段1-采集: 无海克斯纯 Pasha 还需 $needRuns 局（目标 $Stage1TargetRuns 局）"
+            $stageCommands += ,$collectArgs
+        } else {
+            Write-Host ("[跳过采集] 阶段1已完成 {0}/{1} 局，直接进入底座预训练。" -f $noHexCompleted, $Stage1TargetRuns) -ForegroundColor Green
+        }
+        $trainArgs = @(
+            '-u', 'scripts/train_rl.py',
+            '--episodes-dirs', 'data_rl/replay_nohex_pasha',
+            '--out-dir', 'checkpoints_rl_nohex',
+            '--target-danger', "$danger",
+            '--epochs', '35',
+            '--batch-size', '256',
+            '--lr', '3e-4',
+            '--weight-decay', '0.02',
+            '--tau', '0.70',
+            '--gamma', '0.96',
+            '--dropout', '0.25',
+            '--d-model', '128',
+            '--n-layers', '2',
+            '--n-heads', '4',
+            '--ensemble-size', '5',
+            '--patience', '5',
+            '--gpu-resident'
+        )
+        $stageLabels += '阶段1-预训练: 训练无海克斯 6D 5集成底座 -> checkpoints_rl_nohex/rl_agent_best.pt'
+        $stageCommands += ,$trainArgs
     }
     default {
-        Write-Host ("未知选项 '{0}'，自动使用默认模式 [1] 边玩边训。" -f $choice) -ForegroundColor Yellow
-        $choice = '1'
-    }
-}
-
-if ($danger -eq 8) {
-    $replayDir = 'data_rl/replay_d8'
-    $outDir = 'checkpoints_rl_d8'
-    $warmstartTarget = 32
-} else {
-    $replayDir = 'data_rl/replay'
-    $outDir = 'checkpoints_rl'
-    $warmstartTarget = 48
-}
-
-if (-not (Test-Path $NoTexPck)) {
-    Write-Host '[准备] 未检测到 no_textures.pck，正在自动生成 1x1 假贴图覆盖包...' -ForegroundColor Yellow
-    if (-not $DryRun) {
-        Push-Location $MLRoot
-        try {
-            & python scripts/build_no_textures_pck.py
-            if ($LASTEXITCODE -ne 0) {
-                throw "build_no_textures_pck.py 失败 (exit=$LASTEXITCODE)"
+        $workers = 6; $timeScale = 6.0; $danger = 6; $rounds = 25; $runsPerRound = 16; $dynaSimRuns = 200
+        $tempStart = '0.12'; $epsStart = '0.12'
+        switch ($choice) {
+            '2' {
+                $workers = 6; $timeScale = 6.0; $danger = 6; $rounds = 25; $runsPerRound = 16; $dynaSimRuns = 200
             }
-        } finally {
-            Pop-Location
+            '3' {
+                $workers = 4; $timeScale = 6.0; $danger = 6; $rounds = 10; $runsPerRound = 12; $dynaSimRuns = 200
+            }
+            '4' {
+                $workers = 6; $timeScale = 6.0; $danger = 8; $rounds = 15; $runsPerRound = 12; $dynaSimRuns = 0
+                $tempStart = '0.08'; $epsStart = '0.08'
+            }
+            '5' {
+                $workers = Read-IntDefault '并发 Worker 数 (1-12)' 6 1 12
+                $danger = Read-IntDefault '目标难度 Danger (5-8)' 6 5 8
+                $rounds = Read-IntDefault '在线自进化轮数 Rounds' 15 1 100
+                $runsPerRound = Read-IntDefault '每轮采集局数 Runs/Round' 12 1 100
+                $timeScale = Read-DoubleDefault '物理加速倍率 TimeScale (1-20)' 6.0 1.0 20.0
+                $dynaSimRuns = Read-IntDefault '每轮 Dyna 模拟推演局数 (0=关闭)' 200 0 2000
+            }
         }
+        if ($danger -eq 8) {
+            $replayDir = 'data_rl/replay_d8'
+            $outDir = 'checkpoints_rl_d8'
+            $warmstartTarget = 32
+            $logTag = 'stage2_hex_d8'
+        } else {
+            $replayDir = 'data_rl/replay'
+            $outDir = 'checkpoints_rl'
+            $warmstartTarget = 48
+            $logTag = 'stage2_hex_d6'
+        }
+        $pyArgs = @(
+            '-u', 'scripts/rl_loop.py',
+            '--async-pipeline',
+            '--train-on-start',
+            '--replay-dir', $replayDir,
+            '--out-dir', $outDir,
+            '--exe', $ExePath,
+            '--workers', "$workers",
+            '--time-scale', ($timeScale.ToString([System.Globalization.CultureInfo]::InvariantCulture)),
+            '--fast-headless',
+            '--danger', "$danger",
+            '--warmstart-target', "$warmstartTarget",
+            '--warmstart-epochs', '35',
+            '--rounds', "$rounds",
+            '--runs-per-round', "$runsPerRound",
+            '--round-epochs', '35',
+            '--d-model', '128',
+            '--n-layers', '2',
+            '--n-heads', '4',
+            '--ensemble-size', '5',
+            '--dropout', '0.25',
+            '--weight-decay', '0.02',
+            '--patience', '3',
+            '--lr', '2e-4',
+            '--batch-size', '256',
+            '--ucb-beta', '0.15',
+            '--policy-device', 'cpu',
+            '--gpu-resident',
+            '--dyna-sim-runs', "$dynaSimRuns",
+            '--dyna-pessimism', '0.25',
+            '--dyna-sim-weight', '0.20',
+            '--dyna-wm-refresh', '2',
+            '--temp-start', $tempStart,
+            '--temp-end', '0.02',
+            '--eps-start', $epsStart,
+            '--eps-end', '0.02',
+            '--watchdog-sec', '75'
+        )
+        $outBest = Join-Path (Join-Path $MLRoot $outDir) 'rl_agent_best.pt'
+        if ((-not (Test-Path $outBest)) -and (Test-Path $NoHexBestCkpt)) {
+            $pyArgs += @('--init-checkpoint', 'checkpoints_rl_nohex/rl_agent_best.pt')
+            Write-Host '[热启动] 检测到阶段1无海克斯底座，将自动作为阶段2初始权重微调（世界模型仍只用海克斯数据）。' -ForegroundColor Green
+        }
+        $stageLabels += "阶段2: 开海克斯自进化 (workers=$workers, danger=$danger, rounds=$rounds x $runsPerRound, dyna=$dynaSimRuns)"
+        $stageCommands += ,$pyArgs
     }
 }
 
-$pyArgs = @(
-    '-u', 'scripts/rl_loop.py',
-    '--async-pipeline',
-    '--train-on-start',
-    '--replay-dir', $replayDir,
-    '--out-dir', $outDir,
-    '--exe', $ExePath,
-    '--workers', "$workers",
-    '--time-scale', ($timeScale.ToString([System.Globalization.CultureInfo]::InvariantCulture)),
-    '--fast-headless',
-    '--danger', "$danger",
-    '--warmstart-target', "$warmstartTarget",
-    '--warmstart-epochs', '35',
-    '--rounds', "$rounds",
-    '--runs-per-round', "$runsPerRound",
-    '--round-epochs', '35',
-    '--d-model', '128',
-    '--n-layers', '2',
-    '--n-heads', '4',
-    '--ensemble-size', '5',
-    '--dropout', '0.25',
-    '--weight-decay', '0.02',
-    '--patience', '3',
-    '--lr', '2e-4',
-    '--batch-size', '256',
-    '--ucb-beta', '0.15',
-    '--policy-device', 'cpu',
-    '--gpu-resident',
-    '--dyna-sim-runs', "$dynaSimRuns",
-    '--dyna-pessimism', '0.25',
-    '--dyna-sim-weight', '0.20',
-    '--dyna-wm-refresh', '2',
-    '--temp-start', '0.04',
-    '--temp-end', '0.02',
-    '--eps-start', '0.04',
-    '--eps-end', '0.02',
-    '--watchdog-sec', '75'
-)
-
-$logDir = Join-Path $MLRoot 'logs'
-$logFile = Join-Path $logDir ("train_{0}_d{1}.log" -f (Get-Date -Format 'yyyyMMdd_HHmmss'), $danger)
+Ensure-NoTexPck
+$logFile = Join-Path $logDir ("train_{0}_{1}.log" -f (Get-Date -Format 'yyyyMMdd_HHmmss'), $logTag)
 
 Write-Host ''
-Write-Host ("[启动配置] 模式={0} | workers={1} | time_scale={2}x | danger={3} | rounds={4}x{5}" -f $choice, $workers, $timeScale, $danger, $rounds, $runsPerRound) -ForegroundColor Green
-Write-Host ("[命令预览] python {0}" -f ($pyArgs -join ' ')) -ForegroundColor DarkGray
+for ($i = 0; $i -lt $stageCommands.Count; $i++) {
+    Write-Host ("[步骤 {0}/{1}] {2}" -f ($i + 1), $stageCommands.Count, $stageLabels[$i]) -ForegroundColor Green
+    Write-Host ("[命令预览] python {0}" -f ($stageCommands[$i] -join ' ')) -ForegroundColor DarkGray
+}
 Write-Host ("[日志路径] {0}" -f $logFile) -ForegroundColor DarkCyan
 Write-Host ''
 
@@ -231,19 +312,30 @@ Push-Location $MLRoot
 $prevEap = $ErrorActionPreference
 $logWriter = [System.IO.StreamWriter]::new($logFile, $false, [System.Text.UTF8Encoding]::new($false))
 $logWriter.AutoFlush = $true
+$exitCode = 0
 try {
     $ErrorActionPreference = 'Continue'
-    & python @pyArgs 2>&1 | ForEach-Object {
-        $line = "$_"
-        Write-Host $line
-        $logWriter.WriteLine($line)
+    for ($i = 0; $i -lt $stageCommands.Count; $i++) {
+        $banner = ("[步骤 {0}/{1}] {2}" -f ($i + 1), $stageCommands.Count, $stageLabels[$i])
+        Write-Host ''
+        Write-Host $banner -ForegroundColor Cyan
+        $logWriter.WriteLine($banner)
+        & python @($stageCommands[$i]) 2>&1 | ForEach-Object {
+            $line = "$_"
+            Write-Host $line
+            $logWriter.WriteLine($line)
+        }
+        $exitCode = $LASTEXITCODE
+        if ($exitCode -ne 0) {
+            Write-Host ("[中止] 第 {0} 步退出码非 0: {1}" -f ($i + 1), $exitCode) -ForegroundColor Yellow
+            break
+        }
     }
-    $exitCode = $LASTEXITCODE
     Write-Host ''
     if ($exitCode -eq 0) {
-        Write-Host '[完成] 本轮训练已顺利结束！' -ForegroundColor Green
+        Write-Host '[完成] 全部步骤已顺利结束！' -ForegroundColor Green
     } else {
-        Write-Host ("[结束] 训练退出码: {0}" -f $exitCode) -ForegroundColor Yellow
+        Write-Host ("[结束] 退出码: {0}" -f $exitCode) -ForegroundColor Yellow
     }
 } finally {
     $ErrorActionPreference = $prevEap

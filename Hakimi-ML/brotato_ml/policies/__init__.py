@@ -2,6 +2,7 @@
 
 from .collector_policy import CollectorPolicy
 from .neural_policy import NeuralAfterstatePolicy
+from .pasha_policy import PurePashaPolicy
 from .rl_policy import PureRLPolicy
 
-__all__ = ["CollectorPolicy", "NeuralAfterstatePolicy", "PureRLPolicy"]
+__all__ = ["CollectorPolicy", "NeuralAfterstatePolicy", "PurePashaPolicy", "PureRLPolicy"]

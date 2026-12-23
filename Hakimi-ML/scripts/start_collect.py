@@ -75,8 +75,9 @@ def _ensure_mod_active(
     mod_id: str = "Hakimi-AutoCombat",
     brotato_dir: Path | None = None,
     repair_empty_mod_list: bool = False,
+    disable_hextech: bool | None = None,
 ) -> None:
-    """Re-enable Hakimi-AutoCombat (and optionally restore empty mod_list) if disabled."""
+    """Re-enable Hakimi-AutoCombat (and optionally manage Hextech mod toggle) in profile."""
     base = brotato_dir if brotato_dir is not None else Path(os.environ.get("APPDATA", "")) / "Brotato"
     prof = base / "mod_user_profiles.json"
     if not prof.exists():
@@ -101,7 +102,7 @@ def _ensure_mod_active(
                     "current_config": "default",
                 },
                 "Untargetable-Hextech": {
-                    "is_active": True,
+                    "is_active": not bool(disable_hextech),
                     "zip_path": "C:/workshop/content/1942280/3805528237/Untargetable-Hextech.zip",
                 },
             }
@@ -112,14 +113,30 @@ def _ensure_mod_active(
         if isinstance(entry, dict) and not entry.get("is_active", True):
             entry["is_active"] = True
             changed = True
+        if disable_hextech is not None and repair_empty_mod_list:
+            hex_entry = mod_list.get("Untargetable-Hextech")
+            want_active = not bool(disable_hextech)
+            if isinstance(hex_entry, dict) and bool(hex_entry.get("is_active", True)) != want_active:
+                hex_entry["is_active"] = want_active
+                changed = True
+                print(
+                    f"[start_collect] Set Untargetable-Hextech is_active={want_active} in {prof}",
+                    flush=True,
+                )
         if changed:
             prof.write_text(json.dumps(data, indent="\t", ensure_ascii=False), encoding="utf-8")
-            print(f"[start_collect] Re-enabled {mod_id} in {prof}", flush=True)
+            if isinstance(entry, dict) and entry.get("is_active", True):
+                print(f"[start_collect] Synced mod profile in {prof}", flush=True)
     except Exception:
         pass
 
 
-def _prepare_worker_appdata(worker_idx: int, active_cfg: dict) -> Path:
+def _prepare_worker_appdata(
+    worker_idx: int,
+    active_cfg: dict,
+    *,
+    disable_hextech: bool = False,
+) -> Path:
     """Create or update an isolated APPDATA/Brotato profile for ``worker_idx``."""
     worker_root = ROOT / "worker_profiles" / f"w{int(worker_idx)}"
     worker_brotato = worker_root / "Brotato"
@@ -145,7 +162,12 @@ def _prepare_worker_appdata(worker_idx: int, active_cfg: dict) -> Path:
                     shutil.copy2(item, dst)
 
     _clear_crash_reporter_logs(worker_brotato)
-    _ensure_mod_active("Hakimi-AutoCombat", brotato_dir=worker_brotato, repair_empty_mod_list=True)
+    _ensure_mod_active(
+        "Hakimi-AutoCombat",
+        brotato_dir=worker_brotato,
+        repair_empty_mod_list=True,
+        disable_hextech=bool(disable_hextech),
+    )
     _write_cfg(worker_brotato / "hakimi_ml.json", active_cfg)
     return worker_root
 
@@ -324,8 +346,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--mode",
         default="collect",
-        choices=["collect", "eval", "neural_collect", "rl_collect", "rl_eval"],
-        help="Server mode: collect (Phase 0 prior), neural_collect/eval (Phase 1), or rl_collect/rl_eval (PureRL)",
+        choices=["collect", "pasha", "eval", "neural_collect", "rl_collect", "rl_eval"],
+        help="Server mode: pasha (pure ShopAdvisor), collect (Phase 0 prior), neural_collect/eval, or rl_collect/rl_eval",
     )
     parser.add_argument("--checkpoint", default=None, help="Path to joint_value_best.pt or rl_agent_best.pt")
     parser.add_argument("--prior-blend", dest="prior_blend", type=float, default=0.20)
@@ -397,6 +419,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         type=int,
         default=3,
         help="Minimum active wave for a run to be drained cleanly after max_runs",
+    )
+    parser.add_argument(
+        "--no-hextech",
+        dest="no_hextech",
+        action="store_true",
+        help="Disable Untargetable-Hextech in isolated worker profiles (Stage-1 vanilla collection)",
     )
     parser.add_argument(
         "--no-drain",
@@ -500,7 +528,11 @@ def main(argv: list[str] | None = None) -> None:
             def spawn_worker(worker_idx: int = 0):
                 w_appdata = None
                 if use_isolated:
-                    w_appdata = _prepare_worker_appdata(worker_idx, active_cfg)
+                    w_appdata = _prepare_worker_appdata(
+                        worker_idx,
+                        active_cfg,
+                        disable_hextech=bool(args.no_hextech),
+                    )
                 else:
                     _ensure_mod_active("Hakimi-AutoCombat")
                 if len(worker_appdatas) > worker_idx:
