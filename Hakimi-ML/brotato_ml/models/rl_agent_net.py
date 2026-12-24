@@ -48,6 +48,33 @@ def _masked_pool(tokens: torch.Tensor, mask: torch.Tensor) -> tuple[torch.Tensor
     return mean.squeeze(1), maxed.squeeze(1)
 
 
+CONTEXT_GOLD_IDX = 2
+STATS_ECONOMY_RATIO_IDX = 33
+CHAR_MECH_HP_SHOP_IDX = 1
+CHAR_MECH_GOLD_TO_HP_IDX = 2
+
+
+def mask_non_special_gold(
+    context_vec: torch.Tensor,
+    stats_vec: torch.Tensor,
+    char_mech: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Zero idle cash features for regular characters; keep ``last_wave.gold_earned``.
+
+    Only characters with ``hp_shop`` (e.g. Demon) or ``gold_to_hp`` (e.g. Saver/Lich)
+    retain raw cash as a direct combat/state strength input.
+    """
+    keep_gold = (
+        (char_mech[:, CHAR_MECH_HP_SHOP_IDX] > 0.5)
+        | (char_mech[:, CHAR_MECH_GOLD_TO_HP_IDX] > 0.5)
+    ).to(dtype=context_vec.dtype)
+    ctx_out = context_vec.clone()
+    ctx_out[:, CONTEXT_GOLD_IDX] = ctx_out[:, CONTEXT_GOLD_IDX] * keep_gold
+    stats_out = stats_vec.clone()
+    stats_out[:, STATS_ECONOMY_RATIO_IDX] = stats_out[:, STATS_ECONOMY_RATIO_IDX] * keep_gold
+    return ctx_out, stats_out
+
+
 class BuildRLNet(nn.Module):
     """Compact joint BuildState encoder with IQL value/Q/meta-action heads."""
 
@@ -182,6 +209,8 @@ class BuildRLNet(nn.Module):
         hextech_feats = batch["hextech_feats"]
         hextech_mask = batch["hextech_mask"]
         item_tags = batch["item_tags"]
+
+        context_vec, stats_vec = mask_non_special_gold(context_vec, stats_vec, char_mech)
 
         char_h = self.char_embedding(char_idx.long().clamp(0, NUM_CHAR_BUCKETS - 1))
         char_context = self.char_context_encoder(

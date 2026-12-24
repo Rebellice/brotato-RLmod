@@ -258,6 +258,111 @@ def load_combat_wave_samples(
     return samples, stats
 
 
+def wilson_ci(k_surv: int, n: int, z: float = 1.959964) -> tuple[float, float, float]:
+    """Return ``(lower, upper, half_width)`` of the Wilson score 95% CI."""
+    if n <= 0:
+        return 0.0, 1.0, 0.5
+    p = float(k_surv) / float(n)
+    denom = 1.0 + (z * z) / float(n)
+    center = (p + (z * z) / (2.0 * float(n))) / denom
+    hw = z * math.sqrt((p * (1.0 - p) + (z * z) / (4.0 * float(n))) / float(n)) / denom
+    return max(0.0, center - hw), min(1.0, center + hw), hw
+
+
+def _one_sided_normal_p(diffs: Sequence[float]) -> float:
+    """One-sided paired test p-value for H1: mean(diffs) > 0."""
+    n = len(diffs)
+    if n < 2:
+        return 1.0
+    mean = float(sum(diffs)) / float(n)
+    var = sum((x - mean) ** 2 for x in diffs) / float(max(1, n - 1))
+    sd = math.sqrt(max(0.0, var))
+    if sd <= 1e-12:
+        return 0.0 if mean > 0.0 else 1.0
+    t_stat = mean / (sd / math.sqrt(float(n)))
+    return 0.5 * math.erfc(t_stat / math.sqrt(2.0))
+
+
+def compute_statistical_reliable_wave(
+    oof_records: Sequence[Mapping[str, Any]],
+    *,
+    alpha: float = 0.05,
+    max_ci_hw: float = 0.12,
+    low_mort_ci_lo: float = 0.95,
+    low_mort_max_hw: float = 0.05,
+    max_wave: int = 20,
+) -> tuple[int, dict[str, dict[str, Any]]]:
+    """Determine highest statistically reliable wave from out-of-fold predictions.
+
+    A wave ``w`` passes when:
+    - Near-certain survival wave (Wilson 95% CI lower >= ``low_mort_ci_lo`` and
+      half-width <= ``low_mort_max_hw``): model is NOT significantly worse than
+      the train-fold wave-mean baseline (one-sided ``p_worse >= alpha``).
+    - Non-trivial mortality wave: Wilson 95% CI half-width <= ``max_ci_hw`` AND
+      model significantly beats the train-fold wave-mean baseline in survival BCE
+      (one-sided paired test ``mean(BCE_base - BCE_wm) > 0`` and ``p < alpha``).
+    """
+    by_wave: dict[int, list[tuple[float, float, float]]] = {}
+    for rec in oof_records:
+        w = int(rec.get("wave", 0))
+        if 1 <= w <= int(max_wave):
+            y = float(rec.get("survived", 0.0))
+            pm = max(1e-5, min(1.0 - 1e-5, float(rec.get("p_wm", 0.5))))
+            p0 = max(1e-5, min(1.0 - 1e-5, float(rec.get("p_base", 0.5))))
+            by_wave.setdefault(w, []).append((y, pm, p0))
+
+    per_wave: dict[str, dict[str, Any]] = {}
+    cutoff = 0
+    broken = False
+    for w in range(1, int(max_wave) + 1):
+        rows = by_wave.get(w, [])
+        n = len(rows)
+        if n == 0:
+            broken = True
+            continue
+        k_surv = int(round(sum(y for y, _, _ in rows)))
+        died = n - k_surv
+        lo, hi, hw = wilson_ci(k_surv, n)
+        diffs = [
+            (-(y * math.log(p0) + (1.0 - y) * math.log(1.0 - p0)))
+            - (-(y * math.log(pm) + (1.0 - y) * math.log(1.0 - pm)))
+            for y, pm, p0 in rows
+        ]
+        bce_gain = float(sum(diffs)) / float(n)
+        p_better = _one_sided_normal_p(diffs)
+        p_worse = _one_sided_normal_p([-d for d in diffs])
+        is_low_mort = (lo >= float(low_mort_ci_lo)) and (hw <= float(low_mort_max_hw))
+        if is_low_mort:
+            reliable = (died == 0) or (p_worse >= float(alpha))
+            reason = "low_mortality_ok" if reliable else "sig_worse"
+        else:
+            reliable = (hw <= float(max_ci_hw)) and (bce_gain > 0.0) and (p_better < float(alpha))
+            if hw > float(max_ci_hw):
+                reason = "ci_too_wide"
+            elif bce_gain <= 0.0 or p_better >= float(alpha):
+                reason = "not_sig_better"
+            else:
+                reason = "sig_better"
+        per_wave[str(w)] = {
+            "n": int(n),
+            "died": int(died),
+            "surv_rate": round(float(k_surv) / float(n), 4),
+            "wilson_lo": round(lo, 4),
+            "wilson_hi": round(hi, 4),
+            "wilson_hw": round(hw, 4),
+            "bce_gain": round(bce_gain, 5),
+            "p_better": round(p_better, 5),
+            "p_worse": round(p_worse, 5),
+            "reliable": bool(reliable),
+            "reason": reason,
+        }
+        if (not broken) and reliable:
+            cutoff = w
+        else:
+            broken = True
+    return max(1, cutoff), per_wave
+
+
 def compute_max_reliable_wave(
     samples: Sequence[Mapping[str, Any]],
     *,
@@ -447,10 +552,20 @@ class CombatWorldModel(nn.Module):
     def forward(self, batch: Mapping[str, torch.Tensor]) -> dict[str, torch.Tensor]:
         bf = batch["build_feats"] if "build_feats" in batch else batch
         char_h = self.char_embedding(bf["char_idx"].long().clamp(0, NUM_CHAR_BUCKETS - 1))
+        bf = batch["build_feats"]
+        ctx_in = bf["context_vec"]
+        stats_in = bf["stats_vec"]
+        cm = bf["char_mech"]
+        keep_gold = ((cm[:, 1] > 0.5) | (cm[:, 2] > 0.5)).to(dtype=ctx_in.dtype)
+        ctx_masked = ctx_in.clone()
+        ctx_masked[:, 2] = ctx_masked[:, 2] * keep_gold
+        stats_masked = stats_in.clone()
+        stats_masked[:, 33] = stats_masked[:, 33] * keep_gold
+
         char_ctx = self.char_context_encoder(
-            torch.cat([char_h, bf["char_mech"], bf["context_vec"]], dim=-1)
+            torch.cat([char_h, cm, ctx_masked], dim=-1)
         )
-        stats_h = self.stats_encoder(bf["stats_vec"])
+        stats_h = self.stats_encoder(stats_masked)
         item_h = self.item_encoder(bf["item_tags"])
 
         w_mask = bf["weapon_mask"]

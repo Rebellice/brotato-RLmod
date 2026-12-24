@@ -32,6 +32,7 @@ from brotato_ml.catalog import load_catalog
 from brotato_ml.models.world_model import (
     CombatWorldModel,
     compute_max_reliable_wave,
+    compute_statistical_reliable_wave,
     compute_world_model_loss,
     load_combat_wave_samples,
     split_wave_samples_kfold,
@@ -118,6 +119,7 @@ def train_world_model_ensemble(
     sds: list[dict[str, torch.Tensor]] = []
     val_losses: list[float] = []
     best_epochs: list[int] = []
+    oof_records: list[dict[str, Any]] = []
 
     for m_idx in range(k_ens):
         m_seed = int(seed) + m_idx * 1009
@@ -176,6 +178,32 @@ def train_world_model_ensemble(
 
         if best_sd is None:
             best_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+        # Collect leak-free out-of-fold survival predictions for statistical wave reliability (p < 0.05).
+        model.load_state_dict(best_sd)
+        model.eval()
+        tr_wave_surv: dict[int, list[float]] = {}
+        for _s in tr_s:
+            tr_wave_surv.setdefault(int(_s["wave"]), []).append(float(_s["survived"]))
+        w_base_p = {
+            _w: (sum(_vs) + 1.0) / (len(_vs) + 2.0)
+            for _w, _vs in tr_wave_surv.items()
+        }
+        with torch.no_grad():
+            for st in range(0, n_va, batch_size):
+                ed = min(n_va, st + batch_size)
+                vb = _slice_batch(va_store, slice(st, ed))
+                probs = torch.sigmoid(model(vb)["survive_logit"]).detach().cpu().numpy().reshape(-1)
+                for _i in range(ed - st):
+                    _rec = va_s[st + _i]
+                    _w = int(_rec["wave"])
+                    oof_records.append(
+                        {
+                            "wave": _w,
+                            "survived": float(_rec["survived"]),
+                            "p_wm": float(probs[_i]),
+                            "p_base": float(w_base_p.get(_w, 0.5)),
+                        }
+                    )
         sds.append(best_sd)
         val_losses.append(round(best_val, 4))
         best_epochs.append(best_ep)
@@ -188,7 +216,10 @@ def train_world_model_ensemble(
         if device.type == "cuda" and torch.cuda.is_available():
             torch.cuda.empty_cache()
 
-    max_rel_wave = int(dstats.get("max_reliable_wave", 20))
+    stat_cutoff, wave_rel_stats = compute_statistical_reliable_wave(oof_records, alpha=0.05, max_ci_hw=0.12)
+    max_rel_wave = int(stat_cutoff) if oof_records else int(dstats.get("max_reliable_wave", 1))
+    dstats["max_reliable_wave"] = max_rel_wave
+    dstats["wave_reliability_stats"] = wave_rel_stats
     best_i = min(range(k_ens), key=lambda i: val_losses[i])
     payload = {
         "checkpoint_version": 2,
@@ -200,6 +231,7 @@ def train_world_model_ensemble(
         "member_best_epochs": best_epochs,
         "dataset_stats": dstats,
         "max_reliable_wave": max_rel_wave,
+        "wave_reliability_stats": wave_rel_stats,
         "target_danger": int(target_danger),
     }
     _atomic_torch_save(payload, out_path)
@@ -213,13 +245,21 @@ def train_world_model_ensemble(
         "total_waves": dstats["total_waves"],
         "runs_used": dstats["runs_used"],
         "max_reliable_wave": max_rel_wave,
+        "wave_reliability_stats": wave_rel_stats,
         "mean_val_loss": round(sum(val_losses) / k_ens, 4),
         "member_val_losses": val_losses,
         "elapsed_sec": round(elapsed, 1),
     }
+    next_w_info = wave_rel_stats.get(str(max_rel_wave + 1))
+    stop_note = ""
+    if next_w_info:
+        stop_note = (
+            f" | stop W{max_rel_wave + 1}: n={next_w_info['n']} hw=±{next_w_info['wilson_hw']:.3f} "
+            f"gain={next_w_info['bce_gain']:+.4f} p={next_w_info['p_better']:.4f} ({next_w_info['reason']})"
+        )
     print(
         f"[dyna_wm] saved {k_ens}-ensemble to {out_path} in {elapsed:.1f}s "
-        f"(mean_val={info['mean_val_loss']:.4f}, max_reliable_wave={max_rel_wave})",
+        f"(mean_val={info['mean_val_loss']:.4f}, max_reliable_wave={max_rel_wave} [Wilson95+p<0.05]{stop_note})",
         flush=True,
     )
     return info
