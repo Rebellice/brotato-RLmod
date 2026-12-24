@@ -653,7 +653,10 @@ class PureRLPolicy:
             candidates.append(
                 {"action": "reroll", "index": -1, "score": shop_reroll_q}
             )
-        candidates.append({"action": "go", "index": -1, "score": shop_go_q})
+        # Game-rule dominance: never leave the shop when a 0-cost free reroll is available.
+        is_free_reroll = can_reroll and reroll_price <= 0.0
+        if not is_free_reroll:
+            candidates.append({"action": "go", "index": -1, "score": shop_go_q})
 
         scores = [candidate["score"] for candidate in candidates]
         choice_pos, explored = self._sample_index(scores)

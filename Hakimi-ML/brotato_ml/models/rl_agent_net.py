@@ -401,6 +401,23 @@ def compute_iql_loss(
     lock_q = model.score_lock_action(out_s["state_h"], out_a["state_h"], lock_feats)
     meta_loss = meta_loss + _masked_smooth_l1(lock_q, q_target, lock_mask, sw)
 
+    # 2-way AWAC ranking loss between shop_reroll (0) and shop_go (1) so they share a calibrated margin.
+    shop_meta_mask = (action_type == 1) | (action_type == 2)
+    scale_ratio_meta = float(return_scale) / 10.0
+    shop_meta_logits = meta_q[:, :2] * scale_ratio_meta
+    shop_meta_logp = F.log_softmax(shop_meta_logits, dim=1)
+    shop_meta_pos = (action_type - 1).clamp(0, 1).long()
+    shop_chosen_logp = shop_meta_logp.gather(1, shop_meta_pos.unsqueeze(1)).squeeze(1)
+    shop_adv_w = torch.exp(
+        torch.clamp((q_target - out_s["v"].detach()) * (2.0 * scale_ratio_meta), -3.0, 3.0)
+    )
+    if sw is not None:
+        shop_adv_w = shop_adv_w * sw
+    shop_w = torch.where(shop_meta_mask, shop_adv_w, torch.zeros_like(shop_adv_w))
+    has_shop_meta = shop_meta_mask.any().to(dtype=shop_w.dtype)
+    shop_pair_rank = (-(shop_w * shop_chosen_logp).sum() / shop_w.sum().clamp_min(1e-6)) * has_shop_meta
+    meta_loss = meta_loss + 0.25 * shop_pair_rank
+
     # Advantage-weighted candidate ranking loss (AWAC-style).
     rank_loss = zero
     cand_states = batch.get("cand_states")

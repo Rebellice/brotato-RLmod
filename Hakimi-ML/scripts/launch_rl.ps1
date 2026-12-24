@@ -200,7 +200,7 @@ switch ($choice) {
     }
     default {
         $workers = 6; $timeScale = 6.0; $danger = 6; $rounds = 25; $runsPerRound = 16; $dynaSimRuns = 200
-        $tempStart = '0.12'; $epsStart = '0.12'
+        $tempStart = '0.015'; $epsStart = '0.06'
         switch ($choice) {
             '2' {
                 $workers = 6; $timeScale = 6.0; $danger = 6; $rounds = 25; $runsPerRound = 16; $dynaSimRuns = 200
@@ -210,7 +210,7 @@ switch ($choice) {
             }
             '4' {
                 $workers = 6; $timeScale = 6.0; $danger = 8; $rounds = 15; $runsPerRound = 12; $dynaSimRuns = 0
-                $tempStart = '0.08'; $epsStart = '0.08'
+                $tempStart = '0.015'; $epsStart = '0.06'
             }
             '5' {
                 $workers = Read-IntDefault '并发 Worker 数 (1-12)' 6 1 12
@@ -254,7 +254,7 @@ switch ($choice) {
             '--ensemble-size', '5',
             '--dropout', '0.25',
             '--weight-decay', '0.02',
-            '--patience', '3',
+            '--patience', '6',
             '--lr', '2e-4',
             '--batch-size', '256',
             '--ucb-beta', '0.15',
@@ -262,10 +262,10 @@ switch ($choice) {
             '--gpu-resident',
             '--dyna-sim-runs', "$dynaSimRuns",
             '--dyna-pessimism', '0.25',
-            '--dyna-sim-weight', '0.20',
+            '--dyna-sim-weight', '0.10',
             '--dyna-wm-refresh', '2',
             '--temp-start', $tempStart,
-            '--temp-end', '0.02',
+            '--temp-end', '0.003',
             '--eps-start', $epsStart,
             '--eps-end', '0.02',
             '--watchdog-sec', '75'

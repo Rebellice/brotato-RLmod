@@ -419,12 +419,14 @@ async def _run_async_pipeline(
     summary_path = out_dir / "rl_train_summary.json"
     rounds = max(0, int(args.rounds))
 
-    # Defensive fallback if called directly without run_async_loop().
+    # Defensive fallback if called directly without run_async_loop() when warm-start is actually needed.
     if not skip_warmstart_prep:
-        raise RuntimeError(
-            "_run_async_pipeline must be called via run_async_loop() so warm-start "
-            "collection runs outside the active asyncio event loop."
-        )
+        completed_direct = count_completed_matching(replay_dir, int(args.danger))
+        if (not best_ckpt.exists()) or completed_direct < int(args.warmstart_target):
+            raise RuntimeError(
+                "_run_async_pipeline must be called via run_async_loop() so warm-start "
+                "collection runs outside the active asyncio event loop."
+            )
 
     run_initial_gpu_train = False
     if best_ckpt.exists():

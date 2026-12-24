@@ -261,12 +261,18 @@ def load_combat_wave_samples(
 def compute_max_reliable_wave(
     samples: Sequence[Mapping[str, Any]],
     *,
-    min_samples: int = 100,
-    min_deaths: int = 20,
+    min_samples: int = 80,
+    min_deaths: int = 5,
+    min_pair_deaths: int = 20,
     min_wave: int = 8,
     max_wave: int = 20,
 ) -> tuple[int, dict[str, dict[str, int]]]:
-    """Find the highest wave with sufficient total and death observations."""
+    """Find the highest wave with sufficient total and death observations.
+
+    Uses per-wave ``min_deaths`` OR adjacent-wave ``min_pair_deaths`` so a single
+    naturally low-mortality transition wave (e.g. W8) does not deadlock later waves
+    that already have ample samples and deaths (e.g. W9/W10).
+    """
     counts: dict[int, dict[str, int]] = {}
     for s in samples:
         w = int(s.get("wave", 0))
@@ -284,7 +290,11 @@ def compute_max_reliable_wave(
         if w < 5:
             continue
         entry = counts.get(w, {"total": 0, "survived": 0, "died": 0})
-        if entry["total"] < int(min_samples) or entry["died"] < int(min_deaths):
+        prev_died = counts.get(w - 1, {"died": 0})["died"]
+        enough_deaths = (entry["died"] >= int(min_deaths)) or (
+            entry["died"] + prev_died >= int(min_pair_deaths)
+        )
+        if entry["total"] < int(min_samples) or not enough_deaths:
             cutoff = w - 1
             break
     cutoff = max(int(min_wave), min(int(max_wave), cutoff))
