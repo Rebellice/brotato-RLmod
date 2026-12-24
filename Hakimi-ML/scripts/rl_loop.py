@@ -328,9 +328,13 @@ async def _spawn_train_subprocess(
 ) -> tuple[int, float]:
     t0 = time.perf_counter()
     cmd = [sys.executable, "-u", str(ROOT / "scripts" / script_name), *argv]
+    env = os.environ.copy()
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
     proc = await asyncio.create_subprocess_exec(
         *cmd,
         cwd=str(ROOT),
+        env=env,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
     )
@@ -344,7 +348,12 @@ async def _spawn_train_subprocess(
                 break
             line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
             if line:
-                print(f"[{label}] {line}", flush=True)
+                try:
+                    print(f"[{label}] {line}", flush=True)
+                except UnicodeEncodeError:
+                    enc = sys.stdout.encoding or "utf-8"
+                    safe = line.encode(enc, errors="replace").decode(enc, errors="replace")
+                    print(f"[{label}] {safe}", flush=True)
         rc = await proc.wait()
         return int(rc), time.perf_counter() - t0
     finally:

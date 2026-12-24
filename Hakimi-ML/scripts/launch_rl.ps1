@@ -6,6 +6,8 @@
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $OutputEncoding = [System.Text.Encoding]::UTF8
+$env:PYTHONUTF8 = '1'
+$env:PYTHONIOENCODING = 'utf-8'
 
 $MLRoot = 'C:\XboxGames\Brotato\mods-src\Hakimi-ML'
 $ExePath = 'C:\XboxGames\Brotato\Brotato.exe'

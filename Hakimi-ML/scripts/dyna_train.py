@@ -254,7 +254,7 @@ def train_world_model_ensemble(
     stop_note = ""
     if next_w_info:
         stop_note = (
-            f" | stop W{max_rel_wave + 1}: n={next_w_info['n']} hw=±{next_w_info['wilson_hw']:.3f} "
+            f" | stop W{max_rel_wave + 1}: n={next_w_info['n']} hw=+/-{next_w_info['wilson_hw']:.3f} "
             f"gain={next_w_info['bce_gain']:+.4f} p={next_w_info['p_better']:.4f} ({next_w_info['reason']})"
         )
     print(
