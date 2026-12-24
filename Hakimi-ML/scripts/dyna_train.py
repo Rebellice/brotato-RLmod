@@ -216,9 +216,42 @@ def train_world_model_ensemble(
         if device.type == "cuda" and torch.cuda.is_available():
             torch.cuda.empty_cache()
 
-    stat_cutoff, wave_rel_stats = compute_statistical_reliable_wave(oof_records, alpha=0.05, max_ci_hw=0.12)
-    max_rel_wave = int(stat_cutoff) if oof_records else int(dstats.get("max_reliable_wave", 1))
+    lock_file = out_path.parent / "reliable_waves.json"
+    locked_waves: set[int] = set()
+    if lock_file.exists():
+        try:
+            ldata = json.loads(lock_file.read_text(encoding="utf-8"))
+            for _w in ldata.get("locked_waves", []):
+                locked_waves.add(int(_w))
+        except Exception:
+            pass
+    if out_path.exists():
+        try:
+            prev_ck = torch.load(out_path, map_location="cpu", weights_only=False)
+            if isinstance(prev_ck, Mapping):
+                for _w in prev_ck.get("locked_reliable_waves", []):
+                    locked_waves.add(int(_w))
+        except Exception:
+            pass
+
+    stat_cutoff, wave_rel_stats = compute_statistical_reliable_wave(
+        oof_records, alpha=0.05, max_ci_hw=0.12, locked_waves=locked_waves
+    )
+    for _ws, _st in wave_rel_stats.items():
+        if _st.get("reliable"):
+            locked_waves.add(int(_ws))
+    locked_sorted = sorted(locked_waves)
+    # Persist monotonic lock list atomically so passed waves never regress.
+    _lock_tmp = lock_file.with_name(f".{lock_file.name}.{os.getpid()}.tmp")
+    _lock_tmp.write_text(
+        json.dumps({"locked_waves": locked_sorted, "target_danger": int(target_danger)}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    os.replace(_lock_tmp, lock_file)
+
+    max_rel_wave = int(stat_cutoff) if (oof_records or locked_sorted) else int(dstats.get("max_reliable_wave", 1))
     dstats["max_reliable_wave"] = max_rel_wave
+    dstats["locked_reliable_waves"] = locked_sorted
     dstats["wave_reliability_stats"] = wave_rel_stats
     best_i = min(range(k_ens), key=lambda i: val_losses[i])
     payload = {
@@ -231,6 +264,7 @@ def train_world_model_ensemble(
         "member_best_epochs": best_epochs,
         "dataset_stats": dstats,
         "max_reliable_wave": max_rel_wave,
+        "locked_reliable_waves": locked_sorted,
         "wave_reliability_stats": wave_rel_stats,
         "target_danger": int(target_danger),
     }
@@ -245,6 +279,7 @@ def train_world_model_ensemble(
         "total_waves": dstats["total_waves"],
         "runs_used": dstats["runs_used"],
         "max_reliable_wave": max_rel_wave,
+        "locked_reliable_waves": locked_sorted,
         "wave_reliability_stats": wave_rel_stats,
         "mean_val_loss": round(sum(val_losses) / k_ens, 4),
         "member_val_losses": val_losses,
@@ -259,7 +294,7 @@ def train_world_model_ensemble(
         )
     print(
         f"[dyna_wm] saved {k_ens}-ensemble to {out_path} in {elapsed:.1f}s "
-        f"(mean_val={info['mean_val_loss']:.4f}, max_reliable_wave={max_rel_wave} [Wilson95+p<0.05]{stop_note})",
+        f"(mean_val={info['mean_val_loss']:.4f}, max_reliable_wave={max_rel_wave} locked={locked_sorted}{stop_note})",
         flush=True,
     )
     return info

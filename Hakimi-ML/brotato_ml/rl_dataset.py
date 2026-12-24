@@ -352,9 +352,11 @@ def load_rl_transitions(
                     return copy.deepcopy(dict(bs))
             return copy.deepcopy(dict(fallback))
 
+        last_shop_buy_sig: tuple[int, float, int] | None = None
         for pos, rec in enumerate(records):
             event = str(rec.get("event") or rec.get("type") or "").strip().lower()
             if event == "decide_menu":
+                last_shop_buy_sig = None
                 if str(rec.get("kind", "") or "").strip().lower() != "weapon":
                     continue
             elif event not in (
@@ -364,6 +366,23 @@ def load_rl_transitions(
                 "decide_crate",
             ):
                 continue
+            else:
+                if event != "decide_shop":
+                    last_shop_buy_sig = None
+                else:
+                    _s_act, _s_idx = _response_action(rec)
+                    if _s_act == "buy":
+                        _s_bs = _request_build_state(rec)
+                        _sig = (
+                            _as_int(_s_bs.get("wave", 0), 0),
+                            round(_finite(_s_bs.get("gold", 0.0), 0.0), 2),
+                            int(_s_idx),
+                        )
+                        if _sig == last_shop_buy_sig:
+                            continue
+                        last_shop_buy_sig = _sig
+                    else:
+                        last_shop_buy_sig = None
 
             request = rec.get("request") if isinstance(rec.get("request"), Mapping) else {}
             action, action_index = _response_action(rec)

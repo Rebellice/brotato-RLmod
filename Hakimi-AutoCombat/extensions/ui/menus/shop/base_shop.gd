@@ -881,18 +881,29 @@ func _vote_shop_player(pi, plan, gold_floor) -> void:
 	var rerolls = 0
 	var bought = []
 	var lock_attempted = {}
+	var buy_attempted = {}
 	while rounds < VOTE_MAX_ROUNDS:
 		rounds += 1
 		var gold = RunData.get_player_currency(pi)
 		var container = _get_shop_items_container(pi)
 		var options = []
 		var nodes_by_id = {}
+		var held_wep_count = RunData.get_player_weapons(pi).size()
+		var max_weps = int(RunData.get_max_weapons(pi)) if RunData.has_method("get_max_weapons") else 6
 		var slot = 0
 		for node in container._shop_items:
 			slot += 1
 			if node == null or not node.active or node.item_data == null:
 				continue
 			if _has_wave_start_hp_penalty(node.item_data):
+				continue
+			var buy_key = "%d:%s" % [slot, str(node.item_data.my_id)]
+			if buy_attempted.has(buy_key):
+				continue
+			var wep_full_no_combine = (node.item_data is WeaponData) \
+					and held_wep_count >= max_weps \
+					and not ShopAdvisor.would_combine(node.item_data, pi)
+			if wep_full_no_combine:
 				continue
 			var price_slot = int(node.value)
 			var affordable = price_slot <= gold and (bool(node.locked) or gold - price_slot >= int(gold_floor))
@@ -941,6 +952,7 @@ func _vote_shop_player(pi, plan, gold_floor) -> void:
 			break
 		elif oid == "reroll":
 			rerolls += 1
+			buy_attempted.clear()
 			var pre_vr_sig = _shop_offering_sig(container, pi)
 			_trigger_shop_reroll(pi)
 			if OnlineCompat.is_client(self):
@@ -968,11 +980,22 @@ func _vote_shop_player(pi, plan, gold_floor) -> void:
 						yield(get_tree().create_timer(0.08), "timeout")
 						if not is_inside_tree():
 							return
-				bought.push_back("%s@%d" % [node.item_data.my_id, int(node.value)])
-				buys += 1
+				var bslot = str(oid).substr(3)
+				var b_id = str(node.item_data.my_id)
+				var b_price = int(node.value)
+				var pre_gold = RunData.get_player_currency(pi)
 				_choose_meca_effect(node, plan, pi)
 				_trigger_shop_buy(container, node, pi)
 				yield(get_tree().create_timer(0.22 if OnlineCompat.is_client(self) else _ml_wait(BUY_WAIT)), "timeout")
+				if not is_inside_tree():
+					return
+				var post_gold = RunData.get_player_currency(pi)
+				if post_gold == pre_gold and is_instance_valid(node) and node.active \
+						and node.item_data != null and str(node.item_data.my_id) == b_id:
+					buy_attempted["%s:%s" % [bslot, b_id]] = true
+				else:
+					bought.push_back("%s@%d" % [b_id, b_price])
+					buys += 1
 		if not is_inside_tree():
 			return
 	var _upgraded = _spend_meca_parts(pi, plan)

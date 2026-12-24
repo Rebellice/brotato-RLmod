@@ -291,10 +291,16 @@ def compute_statistical_reliable_wave(
     low_mort_ci_lo: float = 0.95,
     low_mort_max_hw: float = 0.05,
     max_wave: int = 20,
+    locked_waves: Sequence[int] | set[int] | None = None,
 ) -> tuple[int, dict[str, dict[str, Any]]]:
     """Determine highest statistically reliable wave from out-of-fold predictions.
 
+    Monotonic latch: any wave already in ``locked_waves`` stays permanently reliable
+    (never re-failed / never regresses). Any newly evaluated wave that passes joins
+    the locked set immediately.
+
     A wave ``w`` passes when:
+    - Already in ``locked_waves``: ``reliable = True`` (``reason = "locked"``).
     - Near-certain survival wave (Wilson 95% CI lower >= ``low_mort_ci_lo`` and
       half-width <= ``low_mort_max_hw``): model is NOT significantly worse than
       the train-fold wave-mean baseline (one-sided ``p_worse >= alpha``).
@@ -302,6 +308,7 @@ def compute_statistical_reliable_wave(
       model significantly beats the train-fold wave-mean baseline in survival BCE
       (one-sided paired test ``mean(BCE_base - BCE_wm) > 0`` and ``p < alpha``).
     """
+    locked: set[int] = {int(w) for w in (locked_waves or ()) if 1 <= int(w) <= int(max_wave)}
     by_wave: dict[int, list[tuple[float, float, float]]] = {}
     for rec in oof_records:
         w = int(rec.get("wave", 0))
@@ -315,6 +322,23 @@ def compute_statistical_reliable_wave(
     cutoff = 0
     broken = False
     for w in range(1, int(max_wave) + 1):
+        if w in locked:
+            per_wave[str(w)] = {
+                "n": len(by_wave.get(w, [])),
+                "died": 0,
+                "surv_rate": 1.0,
+                "wilson_lo": 1.0,
+                "wilson_hi": 1.0,
+                "wilson_hw": 0.0,
+                "bce_gain": 0.0,
+                "p_better": 0.0,
+                "p_worse": 1.0,
+                "reliable": True,
+                "reason": "locked",
+            }
+            if not broken:
+                cutoff = w
+            continue
         rows = by_wave.get(w, [])
         n = len(rows)
         if n == 0:
@@ -343,6 +367,8 @@ def compute_statistical_reliable_wave(
                 reason = "not_sig_better"
             else:
                 reason = "sig_better"
+        if reliable:
+            locked.add(w)
         per_wave[str(w)] = {
             "n": int(n),
             "died": int(died),
