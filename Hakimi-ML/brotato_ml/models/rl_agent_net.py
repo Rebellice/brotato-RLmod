@@ -50,6 +50,7 @@ def _masked_pool(tokens: torch.Tensor, mask: torch.Tensor) -> tuple[torch.Tensor
 
 CONTEXT_GOLD_IDX = 2
 STATS_ECONOMY_RATIO_IDX = 33
+ITEM_UNIQUE_COUNT_IDX = 31
 CHAR_MECH_HP_SHOP_IDX = 1
 CHAR_MECH_GOLD_TO_HP_IDX = 2
 
@@ -211,6 +212,9 @@ class BuildRLNet(nn.Module):
         item_tags = batch["item_tags"]
 
         context_vec, stats_vec = mask_non_special_gold(context_vec, stats_vec, char_mech)
+
+        item_tags = item_tags.clone()
+        item_tags[:, ITEM_UNIQUE_COUNT_IDX] = 0.0
 
         char_h = self.char_embedding(char_idx.long().clamp(0, NUM_CHAR_BUCKETS - 1))
         char_context = self.char_context_encoder(

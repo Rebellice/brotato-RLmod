@@ -566,7 +566,9 @@ class CombatWorldModel(nn.Module):
             torch.cat([char_h, cm, ctx_masked], dim=-1)
         )
         stats_h = self.stats_encoder(stats_masked)
-        item_h = self.item_encoder(bf["item_tags"])
+        item_tags_masked = bf["item_tags"].clone()
+        item_tags_masked[:, 31] = 0.0
+        item_h = self.item_encoder(item_tags_masked)
 
         w_mask = bf["weapon_mask"]
         w_tokens = self.weapon_encoder(bf["weapon_feats"]) * w_mask.to(dtype=bf["weapon_feats"].dtype).unsqueeze(-1)
