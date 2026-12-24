@@ -1258,6 +1258,633 @@ class BrotatoSimEnv:
             self.wave += 1
 
 
+def _has_batched_policy(policy: Any) -> bool:
+    return all(
+        callable(getattr(policy, name, None))
+        for name in (
+            "decide_menu_batch",
+            "decide_hextech_batch",
+            "decide_upgrade_batch",
+            "decide_crate_batch",
+            "decide_shop_batch",
+        )
+    )
+
+
+def _batched_choose_starting_weapons(envs: Sequence[BrotatoSimEnv], policy: Any) -> None:
+    pending: list[tuple[BrotatoSimEnv, list[dict[str, Any]], dict[str, Any]]] = []
+    for env in envs:
+        if env.wave != 1 or env.starting_weapon:
+            continue
+        cinfo = env.db.characters.get(env.character_id, {})
+        sw_ids = [wid for wid in cinfo.get("starting_weapons", []) if wid in env.db.weapons]
+        if not sw_ids:
+            sw_ids = [w["id"] for w in env.db.weapons_by_tier[0][:8]]
+        options = []
+        for idx, wid in enumerate(sw_ids):
+            wd = env.db.weapons[wid]
+            options.append(
+                {
+                    "index": idx,
+                    "id": wid,
+                    "weapon_id": wd["weapon_id"],
+                    "tier": int(wd["tier"]),
+                    "type": wd["type"],
+                    "sets": list(wd.get("sets", [])),
+                    "base_damage": float(wd["base_damage"]),
+                    "cooldown": float(wd["cooldown"]),
+                    "range": float(wd["range"]),
+                    "scaling": copy.deepcopy(wd.get("scaling", [])),
+                }
+            )
+        req = {
+            "type": "decide_menu",
+            "kind": "weapon",
+            "character_id": env.character_id,
+            "options": options,
+            "run_id": env.run_id,
+        }
+        pending.append((env, options, req))
+    if not pending:
+        return
+    resps = policy.decide_menu_batch([item[2] for item in pending])
+    for (env, options, req), resp in zip(pending, resps):
+        picked = int(resp.get("index", 0))
+        picked = max(0, min(len(options) - 1, picked))
+        chosen_id = options[picked]["id"]
+        env.starting_weapon = chosen_id
+        for _ in range(1 + max(0, env.extra_starting_weapons)):
+            env._add_weapon_or_combine(chosen_id)
+        env.records.append(
+            {
+                "type": "decide_menu",
+                "event": "decide_menu",
+                "req_id": env._next_req(),
+                "run_id": env.run_id,
+                "kind": "weapon",
+                "build_state": None,
+                "request": req,
+                "response": resp,
+            }
+        )
+        env.records.append(
+            {
+                "type": "run_start",
+                "event": "run_start",
+                "req_id": env._next_req(),
+                "run_id": env.run_id,
+                "character_id": env.character_id,
+                "danger": env.danger,
+                "starting_weapon": chosen_id,
+                "hextech_installed": True,
+                "simulated": True,
+                "time_scale": 0.0,
+            }
+        )
+
+
+def _batched_run_hextech(
+    items: Sequence[tuple[BrotatoSimEnv, int, int]], policy: Any
+) -> None:
+    states: list[dict[str, Any]] = []
+    for env, state_wave, next_wave in items:
+        held_ids = {h["id"] for h in env.hextech}
+        env.hextech_rerolls += _HEXTECH_REROLLS_PER_ROUND
+        p_chance = max(0, min(100, _HEXTECH_TIER_EVEN_PCT + env.hextech_prismatic_bias))
+        tier = "prismatic" if (env.rng.random() * 100.0 < float(p_chance)) else "gold"
+        gold_pool = [
+            a for a in env.catalog.augments
+            if str(a.get("tier", "gold")).lower() == "gold" and str(a.get("id", "")) not in held_ids
+        ]
+        pris_pool = [
+            a for a in env.catalog.augments
+            if str(a.get("tier", "gold")).lower() == "prismatic" and str(a.get("id", "")) not in held_ids
+        ]
+        pool = pris_pool if tier == "prismatic" else gold_pool
+        if len(pool) < 3:
+            pool = [a for a in env.catalog.augments if str(a.get("id", "")) not in held_ids]
+        if not pool:
+            continue
+        drawn = env.rng.sample(pool, k=min(3, len(pool)))
+        states.append(
+            {
+                "env": env,
+                "state_wave": state_wave,
+                "next_wave": next_wave,
+                "tier": tier,
+                "pool": pool,
+                "pris_pool": pris_pool,
+                "drawn": drawn,
+                "discarded": set(),
+                "step": 0,
+                "max_steps": env.hextech_rerolls + 3,
+            }
+        )
+
+    while states:
+        reqs: list[dict[str, Any]] = []
+        bss: list[dict[str, Any]] = []
+        for st in states:
+            env = st["env"]
+            bs = env.build_state(state_wave=st["state_wave"], next_wave=st["next_wave"])
+            offers = [
+                {
+                    "index": i,
+                    "id": str(a.get("id", "")),
+                    "tier": str(a.get("tier", st["tier"])).lower(),
+                    "can_pick": True,
+                    "can_reroll": env.hextech_rerolls > 0,
+                }
+                for i, a in enumerate(st["drawn"])
+            ]
+            req = {
+                "type": "decide_hextech",
+                "req_id": env._next_req(),
+                "run_id": env.run_id,
+                "build_state": bs,
+                "tier": st["tier"],
+                "rerolls_left": env.hextech_rerolls,
+                "offers": offers,
+            }
+            bss.append(bs)
+            reqs.append(req)
+
+        resps = policy.decide_hextech_batch(reqs)
+        next_states: list[dict[str, Any]] = []
+        for st, bs, req, resp in zip(states, bss, reqs, resps):
+            env = st["env"]
+            drawn = st["drawn"]
+            pool = st["pool"]
+            pris_pool = st["pris_pool"]
+            discarded = st["discarded"]
+            env.records.append(
+                {
+                    "type": "decide_hextech",
+                    "event": "decide_hextech",
+                    "req_id": req["req_id"],
+                    "run_id": env.run_id,
+                    "build_state": bs,
+                    "request": req,
+                    "response": resp,
+                    "action": resp.get("action"),
+                    "index": resp.get("index"),
+                }
+            )
+            act = str(resp.get("action", "pick"))
+            idx = int(resp.get("index", 0))
+            if act == "reroll" and env.hextech_rerolls > 0 and 0 <= idx < len(drawn):
+                env.hextech_rerolls -= 1
+                old_card = drawn[idx]
+                old_tier = str(old_card.get("tier", st["tier"])).lower()
+                discarded.add(str(old_card.get("id", "")))
+                cur_ids = {str(x.get("id", "")) for x in drawn}
+                target_pool = pool
+                if old_tier == "gold" and env.rng.random() < _HEXTECH_REROLL_UPGRADE_CHANCE and pris_pool:
+                    target_pool = pris_pool
+                repl_pool = [
+                    a for a in target_pool
+                    if str(a.get("id", "")) not in cur_ids and str(a.get("id", "")) not in discarded
+                ]
+                if not repl_pool and target_pool is not pool:
+                    repl_pool = [
+                        a for a in pool
+                        if str(a.get("id", "")) not in cur_ids and str(a.get("id", "")) not in discarded
+                    ]
+                if repl_pool:
+                    drawn[idx] = env.rng.choice(repl_pool)
+                st["step"] += 1
+                if st["step"] < st["max_steps"]:
+                    next_states.append(st)
+                continue
+            pick_idx = max(0, min(len(drawn) - 1, idx if idx >= 0 else 0))
+            chosen_aug = drawn[pick_idx]
+            chosen_id = str(chosen_aug.get("id", ""))
+            chosen_tier = str(chosen_aug.get("tier", st["tier"])).lower()
+            env.hextech.append({"id": chosen_id, "tier": chosen_tier, "stacks": 1})
+            if chosen_tier == "gold":
+                env.hextech_prismatic_bias = (
+                    env.hextech_prismatic_bias + _HEXTECH_TIER_STEP_PCT
+                    if env.hextech_prismatic_bias > 0
+                    else _HEXTECH_TIER_STEP_PCT
+                )
+            elif chosen_tier == "prismatic":
+                env.hextech_prismatic_bias = (
+                    env.hextech_prismatic_bias - _HEXTECH_TIER_STEP_PCT
+                    if env.hextech_prismatic_bias < 0
+                    else -_HEXTECH_TIER_STEP_PCT
+                )
+            env.hextech_prismatic_bias = max(
+                -_HEXTECH_TIER_EVEN_PCT, min(_HEXTECH_TIER_EVEN_PCT, env.hextech_prismatic_bias)
+            )
+            static_eff = env.db.hextech_static_effects.get(chosen_id)
+            if isinstance(static_eff, Mapping):
+                if static_eff.get("gold"):
+                    env.gold += int(static_eff["gold"])
+                if static_eff.get("stats"):
+                    env._apply_effects(static_eff["stats"])
+        states = next_states
+
+
+def _batched_run_crates(envs: Sequence[BrotatoSimEnv], policy: Any) -> None:
+    states: list[dict[str, Any]] = []
+    for env in envs:
+        if not env.pending_crates:
+            continue
+        stats = env._effective_stats()
+        locked_item_counts: Counter[str] = Counter(
+            o["id"] for o in env.locked_offers if o.get("kind") == "item"
+        )
+        states.append(
+            {
+                "env": env,
+                "shop_wave": env.wave - 1,
+                "luck": stats.get("stat_luck", 0.0),
+                "price_stat": stats.get("stat_items_price", 0.0),
+                "rec_gains": env.econ_mods.get("recycling_gains", 0.0),
+                "box_bonus": env.econ_mods.get("item_box_recycling_gains", 0.0),
+                "locked_item_counts": locked_item_counts,
+            }
+        )
+    while states:
+        ready: list[tuple[dict[str, Any], dict[str, Any], int, dict[str, Any], dict[str, Any]]] = []
+        next_states: list[dict[str, Any]] = []
+        for st in states:
+            env = st["env"]
+            picked = None
+            while env.pending_crates:
+                fixed_tier = env.pending_crates.pop(0)
+                tier = int(fixed_tier) if fixed_tier is not None else _sample_tier(env.rng, st["shop_wave"], st["luck"])
+                pool = [
+                    it for it in (env.db.items_by_tier[tier] or env.db.items_by_tier[0])
+                    if it["id"] not in env.banned_items
+                    and (it["max_nb"] < 0 or (env.items[it["id"]] + st["locked_item_counts"][it["id"]]) < it["max_nb"])
+                ]
+                if pool:
+                    picked = env.rng.choice(pool)
+                    break
+            if picked is None:
+                continue
+            recycle_gold = _recycle_value(
+                picked["price"],
+                st["shop_wave"],
+                env.inflation_pct,
+                st["price_stat"],
+                recycling_gains=st["rec_gains"],
+                item_box_bonus=st["box_bonus"],
+            )
+            bs = env.build_state(state_wave=st["shop_wave"], next_wave=env.wave)
+            item_dict = {
+                "kind": "item",
+                "id": picked["id"],
+                "tier": int(picked["tier"]),
+                "recycle_gold": recycle_gold,
+                "effects": copy.deepcopy(picked.get("effects", [])),
+            }
+            req = {
+                "type": "decide_crate",
+                "req_id": env._next_req(),
+                "run_id": env.run_id,
+                "build_state": bs,
+                "item": item_dict,
+            }
+            ready.append((st, picked, recycle_gold, bs, req))
+
+        if not ready:
+            break
+        resps = policy.decide_crate_batch([r[4] for r in ready])
+        for (st, picked, recycle_gold, bs, req), resp in zip(ready, resps):
+            env = st["env"]
+            env.records.append(
+                {
+                    "type": "decide_crate",
+                    "event": "decide_crate",
+                    "req_id": req["req_id"],
+                    "run_id": env.run_id,
+                    "build_state": bs,
+                    "request": req,
+                    "response": resp,
+                    "action": resp.get("action"),
+                }
+            )
+            if str(resp.get("action", "take")) == "take":
+                env.items[picked["id"]] += 1
+                env._apply_effects(picked.get("effects", []))
+            else:
+                env.gold += recycle_gold
+            if env.pending_crates:
+                next_states.append(st)
+        states = next_states
+
+
+def _batched_run_upgrades(envs: Sequence[BrotatoSimEnv], policy: Any) -> None:
+    states: list[dict[str, Any]] = []
+    for env in envs:
+        if not env.pending_level_ups:
+            continue
+        states.append(
+            {
+                "env": env,
+                "shop_wave": env.wave - 1,
+                "rerolls_used": 0,
+                "old_families": set(),
+                "reroll_price_mod": env.econ_mods.get("reroll_price", 0.0),
+                "cur_lvl": env.pending_level_ups.pop(0),
+                "step": 0,
+            }
+        )
+    while states:
+        ready: list[tuple[dict[str, Any], list[dict[str, Any]], set[str], int, dict[str, Any], dict[str, Any]]] = []
+        next_states: list[dict[str, Any]] = []
+        for st in states:
+            env = st["env"]
+            stats = env._effective_stats()
+            luck = stats.get("stat_luck", 0.0)
+            lvl = st["cur_lvl"]
+            shop_wave = st["shop_wave"]
+            old_families = st["old_families"]
+            while True:
+                chosen_ups: list[dict[str, Any]] = []
+                used_families: set[str] = set()
+                for _slot in range(4):
+                    if lvl == 5:
+                        tier = 1
+                    elif lvl in (10, 15, 20):
+                        tier = 2
+                    elif lvl > 0 and lvl % 5 == 0:
+                        tier = 3
+                    else:
+                        tier = _sample_tier(env.rng, lvl, luck)
+                    pool = [
+                        u for u in (env.db.upgrades_by_tier[tier] or env.db.upgrades_by_tier[0])
+                        if str(u.get("upgrade_id") or u["id"].rsplit("_", 1)[0]) not in env.banned_upgrades
+                    ]
+                    if not pool:
+                        pool = env.db.upgrades_by_tier[tier] or env.db.upgrades_by_tier[0]
+                    if not pool:
+                        continue
+                    picked_u = env.rng.choice(pool)
+                    for _try in range(50):
+                        ufam = str(picked_u.get("upgrade_id") or picked_u["id"].rsplit("_", 1)[0])
+                        if ufam not in used_families and ufam not in old_families:
+                            break
+                        picked_u = env.rng.choice(pool)
+                    ufam = str(picked_u.get("upgrade_id") or picked_u["id"].rsplit("_", 1)[0])
+                    used_families.add(ufam)
+                    chosen_ups.append(picked_u)
+                if chosen_ups:
+                    break
+                if not env.pending_level_ups:
+                    chosen_ups = []
+                    break
+                st["cur_lvl"] = env.pending_level_ups.pop(0)
+                lvl = st["cur_lvl"]
+                st["step"] = 0
+            if not chosen_ups:
+                continue
+            offers = [
+                {
+                    "index": i,
+                    "id": u["id"],
+                    "tier": int(u["tier"]),
+                    "can_pick": True,
+                    "effects": copy.deepcopy(u.get("effects", [])),
+                }
+                for i, u in enumerate(chosen_ups)
+            ]
+            reroll_price = _reroll_price(shop_wave, st["rerolls_used"], st["reroll_price_mod"])
+            bs = env.build_state(state_wave=shop_wave, next_wave=env.wave)
+            req = {
+                "type": "decide_upgrade",
+                "req_id": env._next_req(),
+                "run_id": env.run_id,
+                "build_state": bs,
+                "reroll_price": reroll_price,
+                "can_reroll": env.gold >= reroll_price,
+                "offers": offers,
+            }
+            ready.append((st, offers, used_families, reroll_price, bs, req))
+
+        if not ready:
+            break
+        resps = policy.decide_upgrade_batch([r[5] for r in ready])
+        for (st, offers, used_families, reroll_price, bs, req), resp in zip(ready, resps):
+            env = st["env"]
+            env.records.append(
+                {
+                    "type": "decide_upgrade",
+                    "event": "decide_upgrade",
+                    "req_id": req["req_id"],
+                    "run_id": env.run_id,
+                    "build_state": bs,
+                    "request": req,
+                    "response": resp,
+                    "action": resp.get("action"),
+                    "index": resp.get("index"),
+                }
+            )
+            act = str(resp.get("action", "pick"))
+            st["old_families"] = set(used_families)
+            if act == "reroll" and req["can_reroll"] and st["step"] + 1 < 24:
+                env.gold -= reroll_price
+                st["rerolls_used"] += 1
+                st["step"] += 1
+                next_states.append(st)
+                continue
+            idx = max(0, min(len(offers) - 1, int(resp.get("index", 0))))
+            env._apply_effects(offers[idx]["effects"])
+            if env.pending_level_ups:
+                st["cur_lvl"] = env.pending_level_ups.pop(0)
+                st["step"] = 0
+                next_states.append(st)
+        states = next_states
+
+
+def _batched_run_shops(envs: Sequence[BrotatoSimEnv], policy: Any) -> None:
+    states: list[dict[str, Any]] = []
+    for env in envs:
+        shop_wave = env.wave - 1
+        offers = [copy.deepcopy(o) for o in env.locked_offers[:4]]
+        env.locked_offers = []
+        if len(offers) < 4:
+            locked_weps = sum(1 for o in offers if o.get("kind") == "weapon")
+            locked_ids = {o["id"] for o in offers}
+            locked_items = Counter(o["id"] for o in offers if o.get("kind") == "item")
+            offers.extend(
+                env._roll_shop_offers(
+                    4 - len(offers),
+                    shop_wave=shop_wave,
+                    locked_weapon_count=locked_weps,
+                    excluded_ids=locked_ids,
+                    locked_item_counts=locked_items,
+                )
+            )
+        states.append(
+            {
+                "env": env,
+                "shop_wave": shop_wave,
+                "offers": offers,
+                "rerolls_used": 0,
+                "paid_rerolls_used": 0,
+                "free_rerolls_left": max(0, int(env.econ_mods.get("free_rerolls", 0.0))),
+                "step": 0,
+            }
+        )
+
+    while states:
+        reqs: list[dict[str, Any]] = []
+        meta: list[tuple[dict[str, Any], int, bool, int, dict[str, Any]]] = []
+        for st in states:
+            env = st["env"]
+            shop_wave = st["shop_wave"]
+            offers = st["offers"]
+            env._refresh_offer_prices(offers)
+            reroll_price_mod = env.econ_mods.get("reroll_price", 0.0)
+            bonus_free_reroll = len(offers) == 0
+            is_free_rr = bonus_free_reroll or (st["free_rerolls_left"] > 0)
+            reroll_price = 0 if is_free_rr else _reroll_price(shop_wave, st["paid_rerolls_used"], reroll_price_mod)
+            locked_cnt = sum(1 for o in offers if o.get("locked"))
+            formatted: list[dict[str, Any]] = []
+            for idx, o in enumerate(offers):
+                od = copy.deepcopy(o)
+                od.pop("base_value", None)
+                od.pop("wave_value", None)
+                od["index"] = idx
+                if od["kind"] == "weapon":
+                    od["would_combine"] = env._would_combine(od["id"])
+                    od["can_buy"] = env.gold >= od["price"] and env._can_buy_weapon(od["id"])
+                else:
+                    od["would_combine"] = False
+                    od["can_buy"] = env.gold >= od["price"]
+                formatted.append(od)
+            bs = env.build_state(state_wave=shop_wave, next_wave=env.wave)
+            req = {
+                "type": "decide_shop",
+                "req_id": env._next_req(),
+                "run_id": env.run_id,
+                "build_state": bs,
+                "reroll_price": reroll_price,
+                "rerolls_used": st["rerolls_used"],
+                "can_reroll": (env.gold >= reroll_price) and (locked_cnt < 4),
+                "offers": formatted,
+            }
+            reqs.append(req)
+            meta.append((st, reroll_price, bonus_free_reroll, locked_cnt, bs))
+
+        resps = policy.decide_shop_batch(reqs)
+        next_states: list[dict[str, Any]] = []
+        for (st, reroll_price, bonus_free_reroll, locked_cnt, bs), req, resp in zip(meta, reqs, resps):
+            env = st["env"]
+            offers = st["offers"]
+            shop_wave = st["shop_wave"]
+            env.records.append(
+                {
+                    "type": "decide_shop",
+                    "event": "decide_shop",
+                    "req_id": req["req_id"],
+                    "run_id": env.run_id,
+                    "build_state": bs,
+                    "request": req,
+                    "response": resp,
+                    "action": resp.get("action"),
+                    "index": resp.get("index"),
+                }
+            )
+            act = str(resp.get("action", "go"))
+            idx = int(resp.get("index", -1))
+            done = True
+            if act == "go":
+                done = True
+            elif act == "buy" and 0 <= idx < len(offers):
+                o = offers[idx]
+                if env.gold >= o["price"]:
+                    if o["kind"] == "weapon":
+                        if env._add_weapon_or_combine(o["id"]):
+                            env.gold -= int(o["price"])
+                            offers.pop(idx)
+                            done = False
+                    else:
+                        env.gold -= int(o["price"])
+                        env.items[o["id"]] += 1
+                        prev_free = max(0, int(env.econ_mods.get("free_rerolls", 0.0)))
+                        env._apply_effects(o.get("effects", []))
+                        new_free = max(0, int(env.econ_mods.get("free_rerolls", 0.0)))
+                        if new_free > prev_free:
+                            st["free_rerolls_left"] += new_free - prev_free
+                        offers.pop(idx)
+                        done = False
+            elif act == "lock" and 0 <= idx < len(offers):
+                o = offers[idx]
+                can_buy_cur = (
+                    (env.gold >= o["price"] and env._can_buy_weapon(o["id"]))
+                    if o.get("kind") == "weapon"
+                    else (env.gold >= o["price"])
+                )
+                if (not o.get("locked")) and (not can_buy_cur):
+                    o["locked"] = True
+                    done = False
+            elif act == "reroll" and env.gold >= reroll_price and locked_cnt < 4:
+                env.gold -= reroll_price
+                st["rerolls_used"] += 1
+                if not bonus_free_reroll:
+                    if st["free_rerolls_left"] > 0:
+                        st["free_rerolls_left"] -= 1
+                    else:
+                        st["paid_rerolls_used"] += 1
+                prev_ids = {o["id"] for o in offers}
+                kept = [o for o in offers if o.get("locked")]
+                locked_weps = sum(1 for o in kept if o.get("kind") == "weapon")
+                locked_items = Counter(o["id"] for o in kept if o.get("kind") == "item")
+                needed = max(0, 4 - len(kept))
+                st["offers"] = kept + env._roll_shop_offers(
+                    needed,
+                    shop_wave=shop_wave,
+                    locked_weapon_count=locked_weps,
+                    excluded_ids=prev_ids,
+                    locked_item_counts=locked_items,
+                )
+                done = False
+
+            if (not done) and st["step"] + 1 < 48:
+                st["step"] += 1
+                next_states.append(st)
+            else:
+                env.locked_offers = [o for o in st["offers"] if o.get("locked")]
+                env.pre_wave_state = env.build_state(state_wave=shop_wave, next_wave=env.wave)
+        states = next_states
+
+
+def prepare_wave_batch(envs: Sequence[BrotatoSimEnv], policy: Any) -> list[dict[str, Any]]:
+    """Advance a batch of environments to combat using batched policy calls when available."""
+    if not envs:
+        return []
+    if not _has_batched_policy(policy):
+        return [env.prepare_for_wave(policy) for env in envs]
+
+    w1_envs = [env for env in envs if env.wave == 1]
+    w2_envs = [env for env in envs if env.wave >= 2]
+    if w1_envs:
+        _batched_choose_starting_weapons(w1_envs, policy)
+        _batched_run_hextech([(env, 1, 2) for env in w1_envs], policy)
+        for env in w1_envs:
+            env.pre_wave_state = env.build_state(state_wave=1, next_wave=1)
+    if w2_envs:
+        _batched_run_crates(w2_envs, policy)
+        _batched_run_upgrades(w2_envs, policy)
+        hex_items = [
+            (env, env.wave - 1, env.wave)
+            for env in w2_envs
+            if (env.wave - 1) in HEXTECH_SHOP_WAVES
+        ]
+        if hex_items:
+            _batched_run_hextech(hex_items, policy)
+        _batched_run_shops(w2_envs, policy)
+        for env in w2_envs:
+            pct_gold = env.econ_mods.get("gain_pct_gold_start_wave", 0.0)
+            if pct_gold > 0.0:
+                env.gold += int(env.gold * (pct_gold / 100.0))
+    return [env.pre_wave_state for env in envs]
+
+
 def rollout_simulated_episodes(
     *,
     num_runs: int,
@@ -1269,7 +1896,7 @@ def rollout_simulated_episodes(
     max_wave: int = 20,
     target_chars: Sequence[str] = DEFAULT_CHARS,
     seed: int = 42,
-    batch_size: int = 64,
+    batch_size: int = 200,
     db: EconomyDB | None = None,
     catalog: HextechCatalog | None = None,
     profiles: WaveProfileTable | None = None,
@@ -1324,7 +1951,7 @@ def rollout_simulated_episodes(
 
         active = envs
         while active:
-            pre_states = [env.prepare_for_wave(policy) for env in active]
+            pre_states = prepare_wave_batch(active, policy)
             waves = [env.wave for env in active]
             preds = oracle.predict_batch(pre_states, waves, int(danger), cat, prof)
             next_active: list[BrotatoSimEnv] = []

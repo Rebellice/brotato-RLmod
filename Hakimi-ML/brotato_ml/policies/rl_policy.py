@@ -647,7 +647,8 @@ class PureRLPolicy:
                     }
                 )
 
-        can_reroll = _as_bool(req.get("can_reroll", False))
+        all_locked = len(parsed) >= 4 and all(item["locked"] for item in parsed)
+        can_reroll = _as_bool(req.get("can_reroll", False)) and (not all_locked)
         reroll_price = max(0.0, _finite(req.get("reroll_price", 0.0), 0.0))
         if can_reroll and gold + 1e-9 >= reroll_price:
             candidates.append(
@@ -854,6 +855,672 @@ class PureRLPolicy:
 
         pos, raw = options[0]
         return {"action": "pick", "index": int(self._offer_index(raw, pos))}
+
+    # ------------------------------------------------------------------
+    # Batched GPU inference for Dyna simulation rollouts
+    # ------------------------------------------------------------------
+    def _score_meta_batch_outputs(
+        self,
+        outputs: Mapping[str, Any],
+        base_indices: Sequence[int],
+        meta_feats_batch: torch.Tensor,
+    ) -> torch.Tensor:
+        idx_t = torch.tensor(list(base_indices), dtype=torch.long, device=self.device)
+        member_h = outputs.get("member_state_h")
+        models = outputs.get("_models")
+        if (
+            not isinstance(member_h, list)
+            or not isinstance(models, list)
+            or len(models) <= 1
+            or len(member_h) != len(models)
+        ):
+            with torch.no_grad():
+                return self.model.score_meta_action(
+                    outputs["state_h"].index_select(0, idx_t), meta_feats_batch
+                )
+        ucb_beta = float(outputs.get("_ucb_beta", self.ucb_beta))
+        with torch.no_grad():
+            scores = torch.stack(
+                [
+                    m.score_meta_action(h.index_select(0, idx_t), meta_feats_batch)
+                    for m, h in zip(models, member_h)
+                ],
+                dim=0,
+            )
+            return scores.mean(dim=0) + ucb_beta * scores.std(dim=0, unbiased=False)
+
+    def _score_lock_batch_outputs(
+        self,
+        outputs: Mapping[str, Any],
+        lock_base_indices: Sequence[int],
+        lock_item_indices: Sequence[int],
+        lock_feats_batch: torch.Tensor,
+    ) -> torch.Tensor:
+        b_idx = torch.tensor(list(lock_base_indices), dtype=torch.long, device=self.device)
+        i_idx = torch.tensor(list(lock_item_indices), dtype=torch.long, device=self.device)
+        member_h = outputs.get("member_state_h")
+        models = outputs.get("_models")
+        if (
+            not isinstance(member_h, list)
+            or not isinstance(models, list)
+            or len(models) <= 1
+            or len(member_h) != len(models)
+        ):
+            with torch.no_grad():
+                return self.model.score_lock_action(
+                    outputs["state_h"].index_select(0, b_idx),
+                    outputs["state_h"].index_select(0, i_idx),
+                    lock_feats_batch,
+                )
+        ucb_beta = float(outputs.get("_ucb_beta", self.ucb_beta))
+        with torch.no_grad():
+            scores = torch.stack(
+                [
+                    m.score_lock_action(
+                        h.index_select(0, b_idx),
+                        h.index_select(0, i_idx),
+                        lock_feats_batch,
+                    )
+                    for m, h in zip(models, member_h)
+                ],
+                dim=0,
+            )
+            return scores.mean(dim=0) + ucb_beta * scores.std(dim=0, unbiased=False)
+
+    def decide_menu_batch(
+        self, reqs: Sequence[Mapping[str, Any]]
+    ) -> list[dict[str, Any]]:
+        req_list = list(reqs)
+        if not req_list:
+            return []
+        if len(req_list) == 1:
+            return [self.decide_menu(req_list[0])]
+        results: list[dict[str, Any] | None] = [None] * len(req_list)
+        all_states: list[Mapping[str, Any]] = []
+        weapon_meta: list[tuple[int, list[tuple[int, Mapping[str, Any]]], int, int]] = []
+        for r_idx, req in enumerate(req_list):
+            kind = str(req.get("kind", "") or "").strip().lower()
+            options_raw = req.get("options")
+            options = [
+                (pos, raw)
+                for pos, raw in enumerate(options_raw if isinstance(options_raw, list) else [])
+                if isinstance(raw, Mapping)
+            ]
+            if kind != "weapon" or not options:
+                results[r_idx] = self.decide_menu(req)
+                continue
+            char_id = str(req.get("character_id", "") or "")
+            start = len(all_states)
+            for _, raw in options:
+                all_states.append(
+                    apply_hypothetical_starting_weapon(char_id, raw, self.target_danger)
+                )
+            weapon_meta.append((r_idx, options, start, len(options)))
+
+        if weapon_meta:
+            outputs = self._forward_states(all_states)
+            q_all = outputs["q_min"].detach().cpu().numpy().reshape(-1).tolist()
+            for r_idx, options, start, count in weapon_meta:
+                scores = [float(q_all[start + i]) for i in range(count)]
+                choice_pos, explored = self._sample_index(scores)
+                pos, raw = options[choice_pos]
+                results[r_idx] = {
+                    "action": "pick",
+                    "index": int(self._offer_index(raw, pos)),
+                    "explore": bool(explored),
+                    "score": float(scores[choice_pos]),
+                }
+        return [r if r is not None else {"action": "pick", "index": -1} for r in results]
+
+    def decide_hextech_batch(
+        self, reqs: Sequence[Mapping[str, Any]]
+    ) -> list[dict[str, Any]]:
+        req_list = list(reqs)
+        if not req_list:
+            return []
+        if len(req_list) == 1:
+            return [self.decide_hextech(req_list[0])]
+
+        results: list[dict[str, Any] | None] = [None] * len(req_list)
+        all_states: list[Mapping[str, Any]] = []
+        meta_feats_list: list[np.ndarray] = []
+        base_indices: list[int] = []
+        pending: list[dict[str, Any]] = []
+
+        for r_idx, req in enumerate(req_list):
+            offers_raw = req.get("offers")
+            offers = [
+                (pos, raw)
+                for pos, raw in enumerate(offers_raw if isinstance(offers_raw, list) else [])
+                if isinstance(raw, Mapping)
+            ]
+            if not offers:
+                results[r_idx] = {
+                    "action": "pick",
+                    "index": -1,
+                    "explore": False,
+                    "score": 0.0,
+                    "expected_reroll_gain": 0.0,
+                }
+                continue
+            build_state = req.get("build_state")
+            if not isinstance(build_state, Mapping):
+                build_state = {}
+            rerolls_left = max(0, int(_finite(req.get("rerolls_left", 0), 0)))
+            parsed: list[dict[str, Any]] = []
+            for pos, raw in offers:
+                aug_id = str(raw.get("id", "") or "")
+                parsed.append(
+                    {
+                        "index": self._offer_index(raw, pos),
+                        "id": aug_id,
+                        "offer": raw,
+                        "tier": self._augment_tier(raw),
+                        "can_pick": _as_bool(raw.get("can_pick", True)),
+                        "can_reroll": _as_bool(raw.get("can_reroll", False)),
+                    }
+                )
+            tier = str(req.get("tier", "") or "").strip().lower()
+            if tier not in TIER_BONUS_KEYS:
+                tier = parsed[0]["tier"]
+            shown_ids = {item["id"] for item in parsed}
+            pool_entries = self._hextech_pool(tier, build_state, shown_ids, 16)
+            base_idx = len(all_states)
+            all_states.append(build_state)
+            for item in parsed:
+                all_states.append(apply_hypothetical_hextech(build_state, item["id"]))
+            for entry in pool_entries:
+                aug_id = str(entry.get("id", "") or "")
+                all_states.append(apply_hypothetical_hextech(build_state, aug_id))
+            meta_pos = len(base_indices)
+            base_indices.append(base_idx)
+            meta_feats_list.append(extract_meta_feats(req, build_state))
+            pending.append(
+                {
+                    "r_idx": r_idx,
+                    "parsed": parsed,
+                    "rerolls_left": rerolls_left,
+                    "base_idx": base_idx,
+                    "n_pool": len(pool_entries),
+                    "meta_pos": meta_pos,
+                }
+            )
+
+        if pending:
+            outputs = self._forward_states(all_states)
+            q_all = np.asarray(
+                outputs["q_min"].detach().cpu().numpy(), dtype=np.float64
+            ).reshape(-1).tolist()
+            meta_batch = torch.from_numpy(np.stack(meta_feats_list, axis=0)).to(
+                device=self.device, dtype=torch.float32
+            )
+            meta_q_all = (
+                self._score_meta_batch_outputs(outputs, base_indices, meta_batch)
+                .detach()
+                .cpu()
+                .numpy()
+            )
+            for info in pending:
+                parsed = info["parsed"]
+                rerolls_left = info["rerolls_left"]
+                base_idx = info["base_idx"]
+                n_parsed = len(parsed)
+                n_pool = info["n_pool"]
+                offer_scores = [float(q_all[base_idx + 1 + i]) for i in range(n_parsed)]
+                pool_scores = [
+                    float(q_all[base_idx + 1 + n_parsed + i]) for i in range(n_pool)
+                ]
+                score_by_index = {
+                    item["index"]: offer_scores[i] for i, item in enumerate(parsed)
+                }
+                pickable = [item for item in parsed if item["can_pick"]]
+                rerollable = [item for item in parsed if item["can_reroll"]]
+                safe_pickable = [
+                    item for item in pickable if item["id"] not in AVOID_HEXTECH_IDS
+                ]
+                blocked_rerollable = [
+                    item for item in rerollable if not item["can_pick"]
+                ]
+                r_idx = info["r_idx"]
+
+                if rerolls_left > 0 and blocked_rerollable:
+                    weakest = min(
+                        blocked_rerollable,
+                        key=lambda item: score_by_index.get(item["index"], 0.0),
+                    )
+                    results[r_idx] = {
+                        "action": "reroll",
+                        "index": int(weakest["index"]),
+                        "explore": False,
+                        "score": float(score_by_index.get(weakest["index"], 0.0)),
+                        "expected_reroll_gain": 0.0,
+                    }
+                    continue
+                if rerolls_left > 0 and not safe_pickable and rerollable:
+                    escape = [
+                        item for item in rerollable if item["id"] in AVOID_HEXTECH_IDS
+                    ] or rerollable
+                    weakest = min(
+                        escape, key=lambda item: score_by_index.get(item["index"], 0.0)
+                    )
+                    results[r_idx] = {
+                        "action": "reroll",
+                        "index": int(weakest["index"]),
+                        "explore": False,
+                        "score": float(score_by_index.get(weakest["index"], 0.0)),
+                        "expected_reroll_gain": 0.0,
+                    }
+                    continue
+                if rerolls_left <= 0 or not rerollable:
+                    if not safe_pickable:
+                        results[r_idx] = {
+                            "action": "pick",
+                            "index": -1,
+                            "explore": False,
+                            "score": 0.0,
+                            "expected_reroll_gain": 0.0,
+                        }
+                        continue
+                    scores = [score_by_index[item["index"]] for item in safe_pickable]
+                    choice_pos, explored = self._sample_index(scores)
+                    chosen = safe_pickable[choice_pos]
+                    results[r_idx] = {
+                        "action": "pick",
+                        "index": int(chosen["index"]),
+                        "explore": bool(explored),
+                        "score": float(scores[choice_pos]),
+                        "expected_reroll_gain": 0.0,
+                    }
+                    continue
+
+                bonus = float(meta_q_all[info["meta_pos"], 3])
+                safe_ranked = [
+                    (item, score_by_index[item["index"]]) for item in safe_pickable
+                ]
+                ranked_scores = [score for _, score in safe_ranked]
+                choice_pos, explored = self._sample_index(ranked_scores)
+                best_item, best_q = max(safe_ranked, key=lambda pair: pair[1])
+                if pool_scores:
+                    expected_gain = float(
+                        sum(max(pool_q - best_q, 0.0) for pool_q in pool_scores)
+                        / len(pool_scores)
+                    )
+                else:
+                    expected_gain = 0.0
+                if expected_gain > bonus:
+                    candidates = list(rerollable)
+                    best_index = int(best_item["index"])
+                    if len(candidates) > 1:
+                        without_best = [
+                            item for item in candidates if item["index"] != best_index
+                        ]
+                        if without_best:
+                            candidates = without_best
+                    weakest = min(
+                        candidates,
+                        key=lambda item: score_by_index.get(item["index"], 0.0),
+                    )
+                    results[r_idx] = {
+                        "action": "reroll",
+                        "index": int(weakest["index"]),
+                        "explore": False,
+                        "score": float(best_q),
+                        "expected_reroll_gain": float(expected_gain),
+                    }
+                    continue
+                if (
+                    best_item["index"] != safe_ranked[choice_pos][0]["index"]
+                    and self.temperature <= 1e-9
+                    and self.epsilon <= 0.0
+                ):
+                    choice_pos = next(
+                        i
+                        for i, (item, _) in enumerate(safe_ranked)
+                        if item["index"] == best_item["index"]
+                    )
+                chosen_item, chosen_score = safe_ranked[choice_pos]
+                results[r_idx] = {
+                    "action": "pick",
+                    "index": int(chosen_item["index"]),
+                    "explore": bool(explored),
+                    "score": float(chosen_score),
+                    "expected_reroll_gain": float(expected_gain),
+                }
+
+        return [
+            r
+            if r is not None
+            else {"action": "pick", "index": -1, "explore": False, "score": 0.0}
+            for r in results
+        ]
+
+    def decide_upgrade_batch(
+        self, reqs: Sequence[Mapping[str, Any]]
+    ) -> list[dict[str, Any]]:
+        req_list = list(reqs)
+        if not req_list:
+            return []
+        if len(req_list) == 1:
+            return [self.decide_upgrade(req_list[0])]
+
+        results: list[dict[str, Any] | None] = [None] * len(req_list)
+        all_states: list[Mapping[str, Any]] = []
+        base_indices: list[int] = []
+        meta_feats_list: list[np.ndarray] = []
+        pending: list[dict[str, Any]] = []
+
+        for r_idx, req in enumerate(req_list):
+            offers_raw = req.get("offers")
+            offers = [
+                (pos, raw)
+                for pos, raw in enumerate(offers_raw if isinstance(offers_raw, list) else [])
+                if isinstance(raw, Mapping)
+            ]
+            build_state = req.get("build_state")
+            if not isinstance(build_state, Mapping):
+                build_state = {}
+            gold = max(0.0, _finite(build_state.get("gold", 0.0), 0.0))
+            can_reroll = _as_bool(req.get("can_reroll", False))
+            reroll_price = max(0.0, _finite(req.get("reroll_price", 0.0), 0.0))
+            reroll_allowed = can_reroll and gold + 1e-9 >= reroll_price
+            parsed = [
+                {"index": self._offer_index(raw, pos), "offer": raw}
+                for pos, raw in offers
+                if _as_bool(raw.get("can_pick", True))
+            ]
+            if not parsed:
+                results[r_idx] = (
+                    {"action": "reroll", "index": -1, "explore": False, "score": 0.0}
+                    if reroll_allowed
+                    else {"action": "pick", "index": -1, "explore": False, "score": 0.0}
+                )
+                continue
+            base_idx = len(all_states)
+            all_states.append(build_state)
+            for item in parsed:
+                all_states.append(
+                    apply_effects_to_state(build_state, item["offer"].get("effects"))
+                )
+            meta_pos = len(base_indices)
+            base_indices.append(base_idx)
+            meta_feats_list.append(extract_meta_feats(req, build_state))
+            pending.append(
+                {
+                    "r_idx": r_idx,
+                    "parsed": parsed,
+                    "base_idx": base_idx,
+                    "meta_pos": meta_pos,
+                    "reroll_allowed": reroll_allowed,
+                }
+            )
+
+        if pending:
+            outputs = self._forward_states(all_states)
+            q_all = outputs["q_min"].detach().cpu().numpy().reshape(-1).tolist()
+            meta_batch = torch.from_numpy(np.stack(meta_feats_list, axis=0)).to(
+                device=self.device, dtype=torch.float32
+            )
+            meta_q_all = (
+                self._score_meta_batch_outputs(outputs, base_indices, meta_batch)
+                .detach()
+                .cpu()
+                .numpy()
+            )
+            for info in pending:
+                parsed = info["parsed"]
+                base_idx = info["base_idx"]
+                candidates = [
+                    {
+                        "action": "pick",
+                        "index": int(item["index"]),
+                        "score": float(q_all[base_idx + 1 + i]),
+                    }
+                    for i, item in enumerate(parsed)
+                ]
+                if info["reroll_allowed"]:
+                    candidates.append(
+                        {
+                            "action": "reroll",
+                            "index": -1,
+                            "score": float(meta_q_all[info["meta_pos"], 2]),
+                        }
+                    )
+                scores = [c["score"] for c in candidates]
+                choice_pos, explored = self._sample_index(scores)
+                chosen = candidates[choice_pos]
+                results[info["r_idx"]] = {
+                    "action": str(chosen["action"]),
+                    "index": int(chosen["index"]),
+                    "explore": bool(explored),
+                    "score": float(chosen["score"]),
+                }
+
+        return [
+            r
+            if r is not None
+            else {"action": "pick", "index": -1, "explore": False, "score": 0.0}
+            for r in results
+        ]
+
+    def decide_crate_batch(
+        self, reqs: Sequence[Mapping[str, Any]]
+    ) -> list[dict[str, Any]]:
+        req_list = list(reqs)
+        if not req_list:
+            return []
+        if len(req_list) == 1:
+            return [self.decide_crate(req_list[0])]
+
+        all_states: list[Mapping[str, Any]] = []
+        for req in req_list:
+            item = req.get("item") if isinstance(req.get("item"), Mapping) else {}
+            build_state = req.get("build_state")
+            if not isinstance(build_state, Mapping):
+                build_state = {}
+            take_offer = dict(item)
+            take_offer["price"] = 0.0
+            if not take_offer.get("kind"):
+                take_offer["kind"] = "item"
+            take_state = apply_hypothetical_shop_offer(build_state, take_offer)
+
+            recycle_state = copy.deepcopy(dict(build_state))
+            recycle_gold = max(0.0, _finite(item.get("recycle_gold", 0.0), 0.0))
+            old_gold = recycle_state.get("gold", 0)
+            new_gold = max(0.0, _finite(old_gold, 0.0) + recycle_gold)
+            if (
+                isinstance(old_gold, int)
+                and not isinstance(old_gold, bool)
+                and float(new_gold).is_integer()
+            ):
+                recycle_state["gold"] = int(new_gold)
+            else:
+                recycle_state["gold"] = float(new_gold)
+            all_states.append(take_state)
+            all_states.append(recycle_state)
+
+        outputs = self._forward_states(all_states)
+        scores = outputs["q_min"].detach().cpu().numpy().reshape(-1).tolist()
+        results: list[dict[str, Any]] = []
+        for i in range(len(req_list)):
+            take_score = float(scores[2 * i])
+            recycle_score = float(scores[2 * i + 1])
+            choice_pos, explored = self._sample_index([take_score, recycle_score])
+            action = "take" if choice_pos == 0 else "recycle"
+            results.append(
+                {
+                    "action": action,
+                    "explore": bool(explored),
+                    "score": float(take_score if action == "take" else recycle_score),
+                }
+            )
+        return results
+
+    def decide_shop_batch(
+        self, reqs: Sequence[Mapping[str, Any]]
+    ) -> list[dict[str, Any]]:
+        req_list = list(reqs)
+        if not req_list:
+            return []
+        if len(req_list) == 1:
+            return [self.decide_shop(req_list[0])]
+
+        all_states: list[Mapping[str, Any]] = []
+        base_indices: list[int] = []
+        meta_feats_list: list[np.ndarray] = []
+        lock_base_indices: list[int] = []
+        lock_item_indices: list[int] = []
+        lock_feats_list: list[np.ndarray] = []
+        pending: list[dict[str, Any]] = []
+
+        for r_idx, req in enumerate(req_list):
+            offers_raw = req.get("offers")
+            offers_raw_list = offers_raw if isinstance(offers_raw, list) else []
+            build_state = req.get("build_state")
+            if not isinstance(build_state, Mapping):
+                build_state = {}
+            gold = max(0.0, _finite(build_state.get("gold", 0.0), 0.0))
+
+            parsed: list[dict[str, Any]] = []
+            for pos, raw in enumerate(offers_raw_list):
+                if not isinstance(raw, Mapping):
+                    continue
+                price = max(0.0, _finite(raw.get("price", 0.0), 0.0))
+                parsed.append(
+                    {
+                        "index": self._offer_index(raw, pos),
+                        "offer": raw,
+                        "price": price,
+                        "can_buy": _as_bool(raw.get("can_buy", False)),
+                        "locked": _as_bool(raw.get("locked", False)),
+                    }
+                )
+
+            buyables = [
+                item
+                for item in parsed
+                if item["can_buy"] and gold + 1e-9 >= item["price"]
+            ]
+            lockables = [
+                item
+                for item in parsed
+                if (not item["can_buy"]) and (not item["locked"])
+            ]
+            all_locked = len(parsed) >= 4 and all(item["locked"] for item in parsed)
+            can_reroll = _as_bool(req.get("can_reroll", False)) and (not all_locked)
+            reroll_price = max(0.0, _finite(req.get("reroll_price", 0.0), 0.0))
+
+            base_idx = len(all_states)
+            all_states.append(build_state)
+            buy_start = len(all_states)
+            for item in buyables:
+                all_states.append(apply_hypothetical_shop_offer(build_state, item["offer"]))
+            lock_slice_start = len(lock_feats_list)
+            for item in lockables:
+                hypothetical = dict(item["offer"])
+                hypothetical["price"] = 0.0
+                lock_base_indices.append(base_idx)
+                lock_item_indices.append(len(all_states))
+                all_states.append(apply_hypothetical_shop_offer(build_state, hypothetical))
+                lock_feats_list.append(extract_lock_feats(item["offer"], req, build_state))
+
+            meta_pos = len(base_indices)
+            base_indices.append(base_idx)
+            meta_feats_list.append(extract_meta_feats(req, build_state))
+            pending.append(
+                {
+                    "r_idx": r_idx,
+                    "buyables": buyables,
+                    "lockables": lockables,
+                    "buy_start": buy_start,
+                    "lock_slice_start": lock_slice_start,
+                    "meta_pos": meta_pos,
+                    "can_reroll": can_reroll,
+                    "reroll_price": reroll_price,
+                    "gold": gold,
+                }
+            )
+
+        outputs = self._forward_states(all_states)
+        q_all = outputs["q_min"].detach().cpu().numpy().reshape(-1).tolist()
+        meta_batch = torch.from_numpy(np.stack(meta_feats_list, axis=0)).to(
+            device=self.device, dtype=torch.float32
+        )
+        meta_q_all = (
+            self._score_meta_batch_outputs(outputs, base_indices, meta_batch)
+            .detach()
+            .cpu()
+            .numpy()
+        )
+        lock_q_all: list[float] = []
+        if lock_feats_list:
+            lock_batch = torch.from_numpy(np.stack(lock_feats_list, axis=0)).to(
+                device=self.device, dtype=torch.float32
+            )
+            lock_q_all = (
+                self._score_lock_batch_outputs(
+                    outputs, lock_base_indices, lock_item_indices, lock_batch
+                )
+                .detach()
+                .cpu()
+                .numpy()
+                .reshape(-1)
+                .tolist()
+            )
+
+        results: list[dict[str, Any]] = []
+        for info in pending:
+            candidates: list[dict[str, Any]] = []
+            buy_start = info["buy_start"]
+            for i, item in enumerate(info["buyables"]):
+                candidates.append(
+                    {
+                        "action": "buy",
+                        "index": int(item["index"]),
+                        "score": float(q_all[buy_start + i]),
+                    }
+                )
+            ls = info["lock_slice_start"]
+            for j, item in enumerate(info["lockables"]):
+                candidates.append(
+                    {
+                        "action": "lock",
+                        "index": int(item["index"]),
+                        "score": float(lock_q_all[ls + j]),
+                    }
+                )
+            can_reroll = info["can_reroll"]
+            reroll_price = info["reroll_price"]
+            gold = info["gold"]
+            meta_pos = info["meta_pos"]
+            if can_reroll and gold + 1e-9 >= reroll_price:
+                candidates.append(
+                    {
+                        "action": "reroll",
+                        "index": -1,
+                        "score": float(meta_q_all[meta_pos, 0]),
+                    }
+                )
+            is_free_reroll = can_reroll and reroll_price <= 0.0
+            if not is_free_reroll:
+                candidates.append(
+                    {
+                        "action": "go",
+                        "index": -1,
+                        "score": float(meta_q_all[meta_pos, 1]),
+                    }
+                )
+            scores = [c["score"] for c in candidates]
+            choice_pos, explored = self._sample_index(scores)
+            chosen = candidates[choice_pos]
+            results.append(
+                {
+                    "action": str(chosen["action"]),
+                    "index": int(chosen["index"]),
+                    "explore": bool(explored),
+                    "score": float(chosen["score"]),
+                }
+            )
+        return results
 
 
 __all__ = ["PureRLPolicy"]

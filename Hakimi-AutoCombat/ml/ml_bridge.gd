@@ -864,7 +864,7 @@ func _decide_menu(kind: String, options: Array, ctx: Dictionary) -> int:
 		payload["player_index"] = int(ctx.get("player", 0))
 	if ctx.has("character_id"):
 		payload["character_id"] = str(ctx.get("character_id", ""))
-	var resp = request_sync(payload, 180)
+	var resp = request_sync(payload, 1500)
 	if resp.empty():
 		return -1
 	if str(resp.get("action", "")) != "pick":
@@ -948,7 +948,7 @@ func _decide_shop(options: Array, ctx: Dictionary) -> int:
 		"gold_floor": int(ctx.get("gold_floor", 0)),
 		"offers": offers
 	}
-	var resp = request_sync(payload, 180)
+	var resp = request_sync(payload, 1500)
 	if resp.empty():
 		return -1
 	var action = str(resp.get("action", ""))
@@ -1034,7 +1034,7 @@ func _decide_upgrade(options: Array, ctx: Dictionary) -> int:
 		"can_reroll": can_reroll,
 		"offers": offers
 	}
-	var resp = request_sync(payload, 180)
+	var resp = request_sync(payload, 1500)
 	if resp.empty():
 		return -1
 	var action = str(resp.get("action", ""))
@@ -1088,7 +1088,7 @@ func _decide_crate(options: Array, ctx: Dictionary) -> int:
 		"build_state": build_state,
 		"item": item_req
 	}
-	var resp = request_sync(payload, 180)
+	var resp = request_sync(payload, 1500)
 	if resp.empty():
 		return -1
 	var action = str(resp.get("action", ""))

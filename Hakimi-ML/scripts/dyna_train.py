@@ -310,7 +310,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--wm-ensemble-size", dest="wm_ensemble_size", type=int, default=5)
     p.add_argument("--wm-epochs", dest="wm_epochs", type=int, default=35)
     p.add_argument("--sim-runs", dest="sim_runs", type=int, default=200)
-    p.add_argument("--sim-batch-size", dest="sim_batch_size", type=int, default=64)
+    p.add_argument("--sim-batch-size", dest="sim_batch_size", type=int, default=200)
     p.add_argument("--sim-weight", dest="sim_weight", type=float, default=0.20)
     p.add_argument("--pessimism-beta", dest="pessimism_beta", type=float, default=0.25)
     p.add_argument(
@@ -351,6 +351,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> None:
     args = build_arg_parser().parse_args(argv)
+    try:
+        torch.set_num_threads(min(2, max(1, os.cpu_count() or 1)))
+    except Exception:
+        pass
     dev_str = str(args.device or "auto").strip().lower()
     if dev_str == "auto":
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")

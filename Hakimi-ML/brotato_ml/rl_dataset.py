@@ -383,6 +383,14 @@ def load_rl_transitions(
                         last_shop_buy_sig = _sig
                     else:
                         last_shop_buy_sig = None
+                        if _s_act == "reroll":
+                            _s_req = rec.get("request") if isinstance(rec.get("request"), Mapping) else {}
+                            _s_offers = [
+                                o for o in (_s_req.get("offers") if isinstance(_s_req.get("offers"), list) else [])
+                                if isinstance(o, Mapping)
+                            ]
+                            if len(_s_offers) >= 4 and all(_as_bool(o.get("locked", False)) for o in _s_offers):
+                                continue
 
             request = rec.get("request") if isinstance(rec.get("request"), Mapping) else {}
             action, action_index = _response_action(rec)

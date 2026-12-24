@@ -922,7 +922,13 @@ func _vote_shop_player(pi, plan, gold_floor) -> void:
 			options.push_back(_shop_option(oid, node, plan, pi, true))
 		var price = int(_reroll_price[pi]) if _reroll_price.size() > pi else 0
 		var free = price <= 0 or _free_rerolls[pi] > 0 or _has_bonus_free_reroll[pi]
-		var can_reroll = (free or gold - price >= int(plan["reroll_keep"])) \
+		var has_rerollable_slot = container._shop_items.empty()
+		for _rnode in container._shop_items:
+			if _rnode == null or not _rnode.active or _rnode.item_data == null or not bool(_rnode.locked):
+				has_rerollable_slot = true
+				break
+		var can_reroll = has_rerollable_slot \
+				and (free or gold - price >= int(plan["reroll_keep"])) \
 				and rerolls < int(plan["max_rerolls"]) + VOTE_EXTRA_REROLLS
 		if can_reroll:
 			options.push_back({"id": "reroll", "label": "刷新 (%d)" % price,
