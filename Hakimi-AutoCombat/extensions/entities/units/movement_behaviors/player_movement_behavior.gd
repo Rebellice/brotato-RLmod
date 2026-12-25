@@ -229,6 +229,20 @@ var _hp_seen = - 1.0
 var _caution_until_ms = 0
 var cautious = false                     # F4 burst caution active; read by ai_telemetry
 
+# -- Per-wave microsecond profiler (prints 1 BOTPROF summary line on wave exit) --
+var _prof_wave: int = -1
+var _prof_start_us: int = 0
+var _prof_ticks: int = 0
+var _prof_decided: int = 0
+var _prof_alarms: int = 0
+var _prof_alarm_us: int = 0
+var _prof_gather_us: int = 0
+var _prof_choose_us: int = 0
+var _prof_hex_us: int = 0
+var _prof_max_arb_us: int = 0
+var _prof_max_threats: int = 0
+var _prof_flushed: bool = false
+
 
 func get_movement()->Vector2:
 	if _dash_override_dir != Vector2.ZERO:
@@ -276,12 +290,16 @@ func _arbiter_move(player)->Vector2:
 		_arbiter.apply_overrides(overrides)
 		_world.apply_overrides(overrides)
 		arb_every = int(overrides.get("every", 0))
+	if _prof_start_us == 0:
+		_prof_start_us = OS.get_ticks_usec()
+		_prof_wave = int(RunData.current_wave)
+	_prof_ticks += 1
 	_arb_since += 1
 	var every = arb_every
 	var ml_bridge = get_node_or_null("/root/HakimiMLBridge")
 	var ml_speedup = ml_bridge != null and ml_bridge.has_method("is_speedup_active") and bool(ml_bridge.call("is_speedup_active"))
 	if ml_speedup and every <= 0:
-		every = 1
+		every = 2
 	if every <= 0:
 		var now = OS.get_ticks_msec()
 		if now - _arb_fps_ms >= 1000:
@@ -299,23 +317,39 @@ func _arbiter_move(player)->Vector2:
 					_arb_calm = 0
 		every = _arb_auto
 	var due = not _arb_decided or _arb_since >= every
-	if not due and arb_every <= 0 and _world.alarm($"/root/Main", player):
-		due = true
+	if not due and arb_every <= 0:
+		var t_alm0 = OS.get_ticks_usec()
+		var alarmed = _world.alarm($"/root/Main", player)
+		_prof_alarm_us += OS.get_ticks_usec() - t_alm0
+		if alarmed:
+			due = true
+			_prof_alarms += 1
 	if due:
+		_prof_decided += 1
 		_arbiter.tick_step = _arb_since
 		_arb_since = 0
 		var t0 = OS.get_ticks_usec()
 		_world.gather($"/root/Main", player)
+		var t1 = OS.get_ticks_usec()
 		last_move_dir = _arbiter.choose(player.position, player.get_move_speed(),
 				_world.body_radius, _world.far_corner,
 				_world.threats, _world.rewards, _world.targets, _world.chargers,
 				_world.weapon_range, _world.prefers_still, _world.current_hp,
 				_world.mitigation, _world.profile)
-		last_arb_us = OS.get_ticks_usec() - t0
+		var t2 = OS.get_ticks_usec()
+		last_arb_us = t2 - t0
+		_prof_gather_us += t1 - t0
+		_prof_choose_us += t2 - t1
+		if last_arb_us > _prof_max_arb_us:
+			_prof_max_arb_us = last_arb_us
+		var thr_n = _world.threats.size()
+		if thr_n > _prof_max_threats:
+			_prof_max_threats = thr_n
 		_arb_us_avg = lerp(_arb_us_avg, float(last_arb_us), 0.2) if _arb_decided else float(last_arb_us)
 		_arb_decided = true
 
 		# Hakimi v4.0 Hextech Active Dash: 360-deg zero-recursion trigger when danger exceeds threshold
+		var t_hex0 = OS.get_ticks_usec()
 		var opts = get_node_or_null("/root/HakimiAutobattlerOptions")
 		if opts != null and ("enable_hextech_dash" in opts) and bool(opts.enable_hextech_dash):
 			var now_dash_ms = _now_ms()
@@ -324,6 +358,7 @@ func _arbiter_move(player)->Vector2:
 					_hextech_dash = HextechDash.new()
 				var dash_res = _hextech_dash.evaluate_dash(player, player.global_position, _world.body_radius, _world.far_corner, _world, _arbiter, _arbiter.last_best_threat_cost, _world.current_hp)
 				if dash_res.get("trigger", false):
+					_prof_hex_us += OS.get_ticks_usec() - t_hex0
 					_last_dash_ms = now_dash_ms
 					last_dash_from = player.global_position
 					last_dash_to = dash_res["land"]
@@ -340,6 +375,7 @@ func _arbiter_move(player)->Vector2:
 		if now_skill_ms - _last_skill_ms >= 450:
 			if HextechSkill.try_activate(player, _world, _arbiter.last_best_threat_cost):
 				_last_skill_ms = now_skill_ms
+		_prof_hex_us += OS.get_ticks_usec() - t_hex0
 		var still_cost = -1.0
 		if _arbiter.last_scores.size() > 24:
 			still_cost = _arbiter.last_scores[24]
@@ -423,4 +459,29 @@ func take_heading_stats()->Array:
 	_hdg_prev = Vector2.ZERO
 	return out
 
-
+func _exit_tree() -> void:
+	if _prof_flushed or _prof_ticks <= 0 or _prof_start_us <= 0:
+		return
+	_prof_flushed = true
+	var wall_us = max(OS.get_ticks_usec() - _prof_start_us, 1)
+	var ai_us = _prof_gather_us + _prof_choose_us + _prof_alarm_us + _prof_hex_us
+	var ai_pct = 100.0 * float(ai_us) / float(wall_us)
+	var spd = (float(_prof_ticks) / 60.0) / (float(wall_us) / 1000000.0)
+	var avg_arb_us = float(_prof_gather_us + _prof_choose_us) / float(max(_prof_decided, 1))
+	print("BOTPROF wave=%d wall_ms=%d ticks=%d spd=%.2fx ai_pct=%.1f%% ai_ms=%.1f (gather=%.1f choose=%.1f alarm=%.1f hex=%.1f) dec=%d alm=%d avg_us=%d max_us=%d max_thr=%d" % [
+		_prof_wave,
+		int(wall_us / 1000),
+		_prof_ticks,
+		spd,
+		ai_pct,
+		float(ai_us) / 1000.0,
+		float(_prof_gather_us) / 1000.0,
+		float(_prof_choose_us) / 1000.0,
+		float(_prof_alarm_us) / 1000.0,
+		float(_prof_hex_us) / 1000.0,
+		_prof_decided,
+		_prof_alarms,
+		int(avg_arb_us),
+		_prof_max_arb_us,
+		_prof_max_threats,
+	])

@@ -34,9 +34,16 @@ func _ready():
 		if is_instance_valid(coop_focus_hud):
 			coop_focus_hud.visible = false
 			coop_focus_hud.set_process(false)
+		if is_instance_valid(ai_telemetry):
+			ai_telemetry.set_process(false)
+		if is_instance_valid(client_online_driver):
+			client_online_driver.set_process(false)
+			client_online_driver.set_physics_process(false)
 		var ftm = get_node_or_null("FloatingTextManager")
 		if ftm != null:
 			ftm.visible = false
+			ftm.set_process(false)
+			ftm.set_physics_process(false)
 
 
 # Wave over (timer ran out or everyone died): base sets the run states first, so the

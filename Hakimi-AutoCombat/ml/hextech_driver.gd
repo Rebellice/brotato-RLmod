@@ -1,4 +1,8 @@
 extends Node
+
+const HARD_BAN_IDS = {
+	"prismatic_facebreaker": true,
+}
 # Hakimi-ML Hextech driver.
 # Polls on a wall-clock cadence (0.15s), asks the Python policy for
 # HextechSelection picks/rerolls, and resolves secondary HextechChoiceWindow
@@ -330,12 +334,14 @@ func _handle_selection(node, bridge, now: int) -> bool:
 	if action != "pick":
 		# Offline / timeout / unknown: pick highest-tier non-blocked card.
 		var best_card = null
-		var best_rank = -1
+		var best_rank = -999
 		for i in range(offers.size()):
 			var o = offers[i]
 			if not bool(o.get("can_pick", false)):
 				continue
 			var rank = _tier_rank(str(o.get("tier", "silver")))
+			if HARD_BAN_IDS.has(str(o.get("id", ""))):
+				rank -= 100
 			if rank > best_rank:
 				best_rank = rank
 				best_card = cards_by_index.get(i, null)
@@ -349,12 +355,14 @@ func _handle_selection(node, bridge, now: int) -> bool:
 	var pick_card = cards_by_index.get(target_idx, null)
 	if pick_card == null or not is_instance_valid(pick_card) or _card_blocked(pick_card):
 		pick_card = null
-		var best_rank2 = -1
+		var best_rank2 = -999
 		for i in range(offers.size()):
 			var o2 = offers[i]
 			if not bool(o2.get("can_pick", false)):
 				continue
 			var rank2 = _tier_rank(str(o2.get("tier", "silver")))
+			if HARD_BAN_IDS.has(str(o2.get("id", ""))):
+				rank2 -= 100
 			if rank2 > best_rank2:
 				best_rank2 = rank2
 				pick_card = cards_by_index.get(i, null)

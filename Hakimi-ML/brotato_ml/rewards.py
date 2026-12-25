@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import Any, Mapping, Sequence
 
 WAVE_REWARD_GAMMA = 0.96
-RETURN_SCALE = 10.0
+RETURN_SCALE = 40.0
 
 
 def _as_int(value: Any, default: int = 0) -> int:

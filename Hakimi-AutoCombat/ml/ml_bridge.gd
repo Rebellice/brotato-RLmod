@@ -360,7 +360,7 @@ func _apply_speed() -> void:
 			_jitter_saved = true
 		if Engine.physics_jitter_fix != 0.0:
 			Engine.physics_jitter_fix = 0.0
-		Engine.target_fps = 120
+		Engine.target_fps = 60 if _headless_render else 120
 		OS.low_processor_usage_mode = false
 		if not _vsync_saved:
 			_saved_vsync_enabled = OS.vsync_enabled
