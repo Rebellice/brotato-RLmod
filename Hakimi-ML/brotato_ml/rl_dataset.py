@@ -391,8 +391,37 @@ def load_rl_transitions(
                             ]
                             if len(_s_offers) >= 4 and all(_as_bool(o.get("locked", False)) for o in _s_offers):
                                 continue
-                        elif _s_act == "go" and _as_bool(rec.get("explore", False)):
-                            continue
+                        elif _s_act == "go":
+                            if _as_bool(rec.get("explore", False)):
+                                continue
+                            # Skip forced/passive shop exits where no real buy/lock/reroll choice existed.
+                            _s_req = rec.get("request") if isinstance(rec.get("request"), Mapping) else {}
+                            _s_bs = _request_build_state(rec)
+                            _s_gold = max(0.0, _finite(_s_bs.get("gold", 0.0), 0.0))
+                            _s_offers = [
+                                o for o in (_s_req.get("offers") if isinstance(_s_req.get("offers"), list) else [])
+                                if isinstance(o, Mapping)
+                            ]
+                            _has_buy = any(
+                                _as_bool(o.get("can_buy", False))
+                                and _s_gold + 1e-9 >= max(0.0, _finite(o.get("price", 0.0), 0.0))
+                                for o in _s_offers
+                            )
+                            _has_lock = any(
+                                (not _as_bool(o.get("can_buy", False)))
+                                and (not _as_bool(o.get("locked", False)))
+                                for o in _s_offers
+                            )
+                            _all_locked = len(_s_offers) >= 4 and all(
+                                _as_bool(o.get("locked", False)) for o in _s_offers
+                            )
+                            _can_rr = (
+                                _as_bool(_s_req.get("can_reroll", False))
+                                and (not _all_locked)
+                                and _s_gold + 1e-9 >= max(0.0, _finite(_s_req.get("reroll_price", 0.0), 0.0))
+                            )
+                            if (not _has_buy) and (not _has_lock) and (not _can_rr):
+                                continue
 
             request = rec.get("request") if isinstance(rec.get("request"), Mapping) else {}
             action, action_index = _response_action(rec)

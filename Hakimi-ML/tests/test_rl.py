@@ -695,6 +695,34 @@ class TestRLDataset(unittest.TestCase):
         self.assertIn("cand_mask", batch)
         self.assertIn("cand_states", batch)
 
+    def test_2_passive_go_and_exploratory_go_filtered(self):
+        catalog = _STATE["catalog"]
+        with tempfile.TemporaryDirectory() as tmp:
+            ep = Path(tmp) / "ep.jsonl"
+            bs_low = make_state(catalog, "character_mage", wave=3, gold=5)
+            bs_hi = make_state(catalog, "character_mage", wave=3, gold=120)
+            recs = [
+                {"event": "run_start", "run_id": "g-test", "character_id": "character_mage", "danger": 6},
+                # 1) Passive go (empty offers, cannot reroll) -> MUST be skipped.
+                {"event": "decide_shop", "run_id": "g-test", "build_state": bs_low, "action": "go", "index": -1, "explore": False,
+                 "request": {"can_reroll": False, "reroll_price": 10, "offers": []}},
+                # 2) Exploratory active go -> MUST be skipped.
+                {"event": "decide_shop", "run_id": "g-test", "build_state": bs_hi, "action": "go", "index": -1, "explore": True,
+                 "request": {"can_reroll": True, "reroll_price": 5, "offers": [{"index": 0, "id": "item_tree", "price": 20, "can_buy": True, "locked": False}]}},
+                # 3) Active go (buyable exists) -> MUST be kept.
+                {"event": "decide_shop", "run_id": "g-test", "build_state": bs_hi, "action": "go", "index": -1, "explore": False,
+                 "request": {"can_reroll": False, "reroll_price": 5, "offers": [{"index": 0, "id": "item_tree", "price": 20, "can_buy": True, "locked": False}]}},
+                # 4) Active go (lockable exists even without buy/reroll) -> MUST be kept.
+                {"event": "decide_shop", "run_id": "g-test", "build_state": bs_low, "action": "go", "index": -1, "explore": False,
+                 "request": {"can_reroll": False, "reroll_price": 10, "offers": [{"index": 0, "id": "item_tree", "price": 20, "can_buy": False, "locked": False}]}},
+                {"event": "wave_end", "run_id": "g-test", "wave": 3, "result": "ok", "gold_earned": 50, "damage_taken": 0, "hits_taken": 0, "build_state": bs_hi},
+                {"event": "run_end", "run_id": "g-test", "character_id": "character_mage", "danger": 6, "final_wave": 3, "won": False},
+            ]
+            ep.write_text("\n".join(json.dumps(r) for r in recs) + "\n", encoding="utf-8")
+            samples, _ = load_rl_transitions([tmp], catalog, target_danger=6)
+        go_samples = [s for s in samples if s["action_type"] == 2]
+        self.assertEqual(len(go_samples), 2)
+
 
 class TestPureRLPolicy(unittest.TestCase):
     @classmethod
