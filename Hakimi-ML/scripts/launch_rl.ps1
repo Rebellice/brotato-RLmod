@@ -202,7 +202,7 @@ switch ($choice) {
     }
     default {
         $workers = 6; $timeScale = 6.0; $danger = 6; $rounds = 25; $runsPerRound = 16; $dynaSimRuns = 200
-        $tempStart = '0.015'; $epsStart = '0.06'
+        $tempStart = '0.10'; $epsStart = '0.10'
         switch ($choice) {
             '2' {
                 $workers = 6; $timeScale = 6.0; $danger = 6; $rounds = 25; $runsPerRound = 16; $dynaSimRuns = 200
@@ -212,7 +212,7 @@ switch ($choice) {
             }
             '4' {
                 $workers = 6; $timeScale = 6.0; $danger = 8; $rounds = 15; $runsPerRound = 12; $dynaSimRuns = 0
-                $tempStart = '0.015'; $epsStart = '0.06'
+                $tempStart = '0.10'; $epsStart = '0.10'
             }
             '5' {
                 $workers = Read-IntDefault '并发 Worker 数 (1-12)' 6 1 12
@@ -267,11 +267,17 @@ switch ($choice) {
             '--dyna-sim-weight', '0.10',
             '--dyna-wm-refresh', '2',
             '--temp-start', $tempStart,
-            '--temp-end', '0.003',
+            '--temp-end', '0.02',
             '--eps-start', $epsStart,
-            '--eps-end', '0.02',
+            '--eps-end', '0.05',
             '--watchdog-sec', '75'
         )
+        if ($danger -eq 6) {
+            $wmQuarantineDir = Join-Path $MLRoot 'data_rl\replay_reroll_quarantine\episodes'
+            if (Test-Path $wmQuarantineDir) {
+                $pyArgs += @('--wm-extra-dirs', 'data_rl/replay_reroll_quarantine/episodes')
+            }
+        }
         $outBest = Join-Path (Join-Path $MLRoot $outDir) 'rl_agent_best.pt'
         if ((-not (Test-Path $outBest)) -and (Test-Path $NoHexBestCkpt)) {
             $pyArgs += @('--init-checkpoint', 'checkpoints_rl_nohex/rl_agent_best.pt')

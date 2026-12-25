@@ -303,6 +303,13 @@ def train_world_model_ensemble(
 def build_arg_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="Dyna round: WorldModel -> Sim Rollout -> Real+Sim IQL")
     p.add_argument("--episodes-dirs", dest="episodes_dirs", nargs="+", default=["data_rl/replay"])
+    p.add_argument(
+        "--wm-extra-dirs",
+        dest="wm_extra_dirs",
+        nargs="*",
+        default=[],
+        help="Additional REAL episode dirs used ONLY for CombatWorldModel training (not policy training)",
+    )
     p.add_argument("--out-dir", dest="out_dir", default="checkpoints_rl")
     p.add_argument("--sim-dir", dest="sim_dir", default="data_rl/dyna_sim_d6")
     p.add_argument("--world-model-path", dest="world_model_path", default=None)
@@ -368,10 +375,13 @@ def main(argv: list[str] | None = None) -> None:
     sim_dir = Path(args.sim_dir)
 
     # 1) Train or reuse 5-member CombatWorldModel on REAL episodes only.
+    wm_dirs = list(args.episodes_dirs) + [
+        d for d in (args.wm_extra_dirs or []) if d and d not in args.episodes_dirs and Path(d).exists()
+    ]
     max_reliable_wave = 20
     if (not args.skip_wm_train) or (not wm_path.exists()):
         wm_info = train_world_model_ensemble(
-            episodes_dirs=list(args.episodes_dirs),
+            episodes_dirs=wm_dirs,
             out_path=wm_path,
             target_danger=int(args.target_danger),
             device=device,
@@ -404,7 +414,7 @@ def main(argv: list[str] | None = None) -> None:
             cat_tmp = load_catalog()
             prof_tmp = load_wave_profiles()
             tmp_samples, _ = load_combat_wave_samples(
-                list(args.episodes_dirs), cat_tmp, prof_tmp, target_danger=int(args.target_danger)
+                wm_dirs, cat_tmp, prof_tmp, target_danger=int(args.target_danger)
             )
             if tmp_samples:
                 effective_max_sim_wave, _ = compute_max_reliable_wave(tmp_samples)

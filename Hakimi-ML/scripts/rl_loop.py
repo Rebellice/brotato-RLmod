@@ -338,6 +338,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--dyna-pessimism", dest="dyna_pessimism", type=float, default=0.25)
     parser.add_argument("--dyna-sim-weight", dest="dyna_sim_weight", type=float, default=0.20)
     parser.add_argument("--dyna-wm-refresh", dest="dyna_wm_refresh", type=int, default=2)
+    parser.add_argument(
+        "--wm-extra-dirs",
+        dest="wm_extra_dirs",
+        nargs="*",
+        default=[],
+        help="Additional REAL episode dirs forwarded to dyna_train.py for WorldModel training only",
+    )
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--patience", type=int, default=6)
     parser.add_argument("--device", default="auto")
@@ -723,6 +730,14 @@ async def _run_async_pipeline(
             ])
             if wm_path.exists() and (round_idx % wm_refresh != 0):
                 argv.append("--skip-wm-train")
+            wm_extras = [
+                str((ROOT / d).resolve()) if not Path(d).is_absolute() else str(Path(d))
+                for d in (getattr(args, "wm_extra_dirs", None) or [])
+                if d
+            ]
+            wm_extras = [p for p in wm_extras if Path(p).exists()]
+            if wm_extras:
+                argv.extend(["--wm-extra-dirs", *wm_extras])
         nonlocal window_start_ts
         runs_before = completed_runs
         tag = "Dyna GPU trainer" if dyna_runs > 0 else "GPU trainer"

@@ -548,6 +548,7 @@ class CombatWorldModel(nn.Module):
             self.gold_direct_head = _mlp(d_model, d_model, 1, dropout)
 
         self.survive_head = _mlp(d_model, d_model, 1, dropout)
+        self.wave_logit_bias = nn.Embedding(21, 1)
         self.dmg_head = _mlp(d_model, d_model, 1, dropout)
         self.hits_head = _mlp(d_model, d_model, 1, dropout)
 
@@ -561,6 +562,7 @@ class CombatWorldModel(nn.Module):
                     nn.init.zeros_(module.bias)
             elif isinstance(module, nn.Embedding):
                 nn.init.normal_(module.weight, mean=0.0, std=0.02)
+        nn.init.zeros_(self.wave_logit_bias.weight)
 
     def _encode_hextech(
         self, ids: torch.Tensor, feats: torch.Tensor, mask: torch.Tensor
@@ -635,6 +637,9 @@ class CombatWorldModel(nn.Module):
             gold_pred = torch.expm1(gold_log_pred.clamp_max(10.0))
 
         survive_logit = self.survive_head(h).squeeze(-1)
+        if "wave" in batch:
+            w_idx = batch["wave"].long().clamp(0, 20)
+            survive_logit = survive_logit + self.wave_logit_bias(w_idx).squeeze(-1)
         dmg_log_pred = F.softplus(self.dmg_head(h).squeeze(-1))
         hits_log_pred = F.softplus(self.hits_head(h).squeeze(-1))
         return {
@@ -689,6 +694,9 @@ def stack_wave_samples_to_device(
 
     return {
         "build_feats": bf,
+        "wave": torch.from_numpy(
+            np.asarray([int(s.get("wave", 0)) for s in samples], dtype=np.int64)
+        ).to(device=device, dtype=torch.long),
         "wave_physics": _fvec("wave_physics"),
         "gold_ceiling": _fvec("gold_ceiling"),
         "survived": _fvec("survived"),
