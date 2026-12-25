@@ -170,10 +170,7 @@ class WorldModelCombatOracle:
         self.models: list[CombatWorldModel] = []
         for sd in state_dicts:
             m = CombatWorldModel(**kw)
-            if "wave_logit_bias.weight" not in sd:
-                m.load_state_dict(sd, strict=False)
-            else:
-                m.load_state_dict(sd)
+            m.load_state_dict(sd)
             m.to(self.device)
             m.eval()
             self.models.append(m)
@@ -202,7 +199,6 @@ class WorldModelCombatOracle:
                 q_state["stats"] = st_stats
             packed.append(
                 {
-                    "wave": int(w),
                     "build_feats": encode_build_state(q_state, catalog),
                     "wave_physics": encode_wave_matchup_features(
                         q_state, profiles, target_wave=int(w), target_danger=int(danger)

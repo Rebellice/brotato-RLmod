@@ -433,11 +433,12 @@ def compute_iql_loss(
         return (per_el * m).sum() / m.sum().clamp_min(min_denom)
 
     # Keep small-sample damping on sparse upgrade_reroll (action_type == 3).
+    # Divide by 3.0 to preserve the original meta_loss scale relative to v/q/rank.
     meta_loss = (
         _head_smooth_l1(1, 1.0)
         + _head_smooth_l1(2, 1.0)
         + _head_smooth_l1(3, 16.0)
-    )
+    ) / 3.0
 
     hex_mask = action_type == 4
     adv_target = q_target - out_s["v"].detach()

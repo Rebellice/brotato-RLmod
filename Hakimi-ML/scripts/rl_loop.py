@@ -730,12 +730,17 @@ async def _run_async_pipeline(
             ])
             if wm_path.exists() and (round_idx % wm_refresh != 0):
                 argv.append("--skip-wm-train")
-            wm_extras = [
+            raw_wm_extras = [
                 str((ROOT / d).resolve()) if not Path(d).is_absolute() else str(Path(d))
                 for d in (getattr(args, "wm_extra_dirs", None) or [])
                 if d
             ]
-            wm_extras = [p for p in wm_extras if Path(p).exists()]
+            wm_extras = []
+            for p in raw_wm_extras:
+                if Path(p).exists():
+                    wm_extras.append(p)
+                else:
+                    print(f"[async_rl] WARNING: --wm-extra-dirs path not found, skipping: {p}", flush=True)
             if wm_extras:
                 argv.extend(["--wm-extra-dirs", *wm_extras])
         nonlocal window_start_ts
@@ -751,7 +756,8 @@ async def _run_async_pipeline(
             print(f"[async_rl] WARNING: GPU trainer round {round_idx} exited with code {rc} after {dt:.1f}s", flush=True)
             return False
         summary = json.loads(summary_path.read_text(encoding="utf-8"))
-        # Snapshot strictly this round's newly finished runs before resetting the window.
+        # Snapshot scan_ts BEFORE scanning so runs completing during scan are not skipped next round.
+        scan_ts = time.time()
         rm = _scan_round_replay_metrics(replay_dir, window_start_ts)
         if rm["round_runs"] == 0 and window_runs:
             w_vals = [int(r.get("final_wave", r.get("wave", 0)) or 0) for r in window_runs]
@@ -759,7 +765,7 @@ async def _run_async_pipeline(
             rm["round_wins"] = sum(1 for r in window_runs if r.get("won"))
             rm["round_avg_wave"] = round(sum(w_vals) / len(w_vals), 2)
         window_runs.clear()
-        window_start_ts = time.time()
+        window_start_ts = scan_ts
         rec = _round_record(
             round_idx,
             mode_label,
