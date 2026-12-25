@@ -141,6 +141,114 @@ def _run_collect(**kwargs: Any) -> None:
     start_collect.main(argv)
 
 
+def _scan_round_replay_metrics(replay_dir: Path, since_ts: float) -> dict[str, Any]:
+    """Compute per-round behavior & outcome metrics strictly from newly finished replay files."""
+    runs = 0
+    wins = 0
+    waves: list[int] = []
+    sh_buy = 0
+    sh_rr = 0
+    sh_lk = 0
+    sh_go = 0
+    all_locked_rr = 0
+    rr_spend = 0.0
+    buy_spend = 0.0
+    gold_in = 0.0
+    up_pick = 0
+    up_rr = 0
+    if replay_dir.exists():
+        for path in replay_dir.rglob("*.jsonl"):
+            try:
+                if path.stat().st_mtime < since_ts:
+                    continue
+                with path.open("r", encoding="utf-8", errors="replace") as fh:
+                    max_w = 0
+                    ended = False
+                    won = False
+                    f_buy = f_rr = f_lk = f_go = f_all_lk_rr = 0
+                    f_up_pick = f_up_rr = 0
+                    f_rr_spend = f_buy_spend = f_gold_in = 0.0
+                    for raw_line in fh:
+                        s = raw_line.strip()
+                        if not s:
+                            continue
+                        try:
+                            d = json.loads(s)
+                        except Exception:
+                            continue
+                        ev = d.get("event") or d.get("type") or ""
+                        if ev == "wave_end":
+                            w = int(d.get("wave") or 0)
+                            if w > max_w:
+                                max_w = w
+                            f_gold_in += float(d.get("gold_earned") or 0.0)
+                        elif ev == "run_end":
+                            ended = True
+                            w = int(d.get("final_wave") or d.get("wave") or max_w)
+                            if w > max_w:
+                                max_w = w
+                            if d.get("won") or str(d.get("result", "")).lower() in ("win", "victory"):
+                                won = True
+                        elif ev == "decide_shop":
+                            a = str(d.get("action") or "")
+                            req = d.get("request") if isinstance(d.get("request"), Mapping) else {}
+                            idx = d.get("index", -1)
+                            offers = [o for o in (req.get("offers") or []) if isinstance(o, Mapping)]
+                            if a == "buy":
+                                f_buy += 1
+                                for o in offers:
+                                    if o.get("index") == idx:
+                                        f_buy_spend += float(o.get("price") or 0.0)
+                                        break
+                            elif a == "reroll":
+                                f_rr += 1
+                                f_rr_spend += float(req.get("reroll_price") or 0.0)
+                                if len(offers) >= 4 and all(bool(o.get("locked", False)) for o in offers):
+                                    f_all_lk_rr += 1
+                            elif a == "lock":
+                                f_lk += 1
+                            elif a == "go":
+                                f_go += 1
+                        elif ev == "decide_upgrade":
+                            if str(d.get("action") or "") == "reroll":
+                                f_up_rr += 1
+                            else:
+                                f_up_pick += 1
+                    if ended:
+                        runs += 1
+                        if won:
+                            wins += 1
+                        waves.append(max_w)
+                        sh_buy += f_buy
+                        sh_rr += f_rr
+                        sh_lk += f_lk
+                        sh_go += f_go
+                        all_locked_rr += f_all_lk_rr
+                        up_pick += f_up_pick
+                        up_rr += f_up_rr
+                        rr_spend += f_rr_spend
+                        buy_spend += f_buy_spend
+                        gold_in += f_gold_in
+            except OSError:
+                continue
+    tot_sh = max(1, sh_buy + sh_rr + sh_lk + sh_go)
+    tot_up = max(1, up_pick + up_rr)
+    g_den = max(1.0, gold_in)
+    return {
+        "round_runs": int(runs),
+        "round_wins": int(wins),
+        "round_avg_wave": round(sum(waves) / len(waves), 2) if waves else 0.0,
+        "shop_buy_pct": round(100.0 * sh_buy / tot_sh, 1),
+        "shop_rr_pct": round(100.0 * sh_rr / tot_sh, 1),
+        "shop_lk_pct": round(100.0 * sh_lk / tot_sh, 1),
+        "shop_go_pct": round(100.0 * sh_go / tot_sh, 1),
+        "rr_spend_pct": round(100.0 * rr_spend / g_den, 1) if gold_in > 0 else 0.0,
+        "buy_spend_pct": round(100.0 * buy_spend / g_den, 1) if gold_in > 0 else 0.0,
+        "upgrade_rr_pct": round(100.0 * up_rr / tot_up, 1) if (up_pick + up_rr) > 0 else 0.0,
+        "all_locked_rr": int(all_locked_rr),
+    }
+
+
 def _round_record(
     round_idx: int,
     mode: str,
@@ -148,10 +256,18 @@ def _round_record(
     *,
     temperature: float = 0.0,
     epsilon: float = 0.0,
+    round_metrics: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     stats = summary.get("dataset_stats", {}) if isinstance(summary, Mapping) else {}
     history = summary.get("history", []) if isinstance(summary, Mapping) else []
-    return {
+    ens_n = int(summary.get("ensemble_size", 1)) if isinstance(summary, Mapping) else 1
+    m_epochs = summary.get("member_best_epochs") if isinstance(summary, Mapping) else None
+    if isinstance(m_epochs, list) and m_epochs:
+        ep0_cnt = sum(1 for e in m_epochs if int(e) == 0)
+        ens_n = len(m_epochs)
+    else:
+        ep0_cnt = int(summary.get("best_ep0_count", 1 if int(summary.get("best_epoch", 0)) == 0 else 0)) if isinstance(summary, Mapping) else 0
+    rec: dict[str, Any] = {
         "round": int(round_idx),
         "mode": str(mode),
         "temperature": float(temperature),
@@ -159,6 +275,7 @@ def _round_record(
         "runs": int(stats.get("runs", 0)),
         "wins": int(stats.get("wins", 0)),
         "avg_wave": float(stats.get("avg_wave", 0.0)),
+        "pool_avg_wave": float(stats.get("avg_wave", 0.0)),
         "median_wave": float(stats.get("median_wave", 0.0)),
         "max_wave": int(stats.get("max_wave", 0)),
         "avg_return": float(stats.get("avg_total_return", 0.0)),
@@ -170,8 +287,12 @@ def _round_record(
         "val_v_loss": float(summary.get("best_val_v_loss", 0.0)),
         "val_q_loss": float(summary.get("best_val_q_loss", 0.0)),
         "best_epoch": int(summary.get("best_epoch", 0)),
+        "best_ep0": f"{ep0_cnt}/{max(1, ens_n)}",
         "epochs": int(summary.get("epochs", len(history))),
     }
+    if isinstance(round_metrics, Mapping):
+        rec.update(dict(round_metrics))
+    return rec
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -478,11 +599,14 @@ async def _run_async_pipeline(
 
     init_temp, init_eps, init_ucb = _schedule_for_round(args, 1, max(1, rounds))
     completed_runs = 0
+    window_runs: list[dict[str, Any]] = []
+    window_start_ts = time.time()
     run_event = asyncio.Event()
 
-    def _on_run_end(_info: Mapping[str, Any]) -> None:
+    def _on_run_end(info: Mapping[str, Any]) -> None:
         nonlocal completed_runs
         completed_runs += 1
+        window_runs.append(dict(info) if isinstance(info, Mapping) else {})
         run_event.set()
 
     server = HakimiMLServer(
@@ -599,6 +723,7 @@ async def _run_async_pipeline(
             ])
             if wm_path.exists() and (round_idx % wm_refresh != 0):
                 argv.append("--skip-wm-train")
+        nonlocal window_start_ts
         runs_before = completed_runs
         tag = "Dyna GPU trainer" if dyna_runs > 0 else "GPU trainer"
         print(
@@ -611,7 +736,23 @@ async def _run_async_pipeline(
             print(f"[async_rl] WARNING: GPU trainer round {round_idx} exited with code {rc} after {dt:.1f}s", flush=True)
             return False
         summary = json.loads(summary_path.read_text(encoding="utf-8"))
-        rec = _round_record(round_idx, mode_label, summary, temperature=temp, epsilon=eps)
+        # Snapshot strictly this round's newly finished runs before resetting the window.
+        rm = _scan_round_replay_metrics(replay_dir, window_start_ts)
+        if rm["round_runs"] == 0 and window_runs:
+            w_vals = [int(r.get("final_wave", r.get("wave", 0)) or 0) for r in window_runs]
+            rm["round_runs"] = len(window_runs)
+            rm["round_wins"] = sum(1 for r in window_runs if r.get("won"))
+            rm["round_avg_wave"] = round(sum(w_vals) / len(w_vals), 2)
+        window_runs.clear()
+        window_start_ts = time.time()
+        rec = _round_record(
+            round_idx,
+            mode_label,
+            summary,
+            temperature=temp,
+            epsilon=eps,
+            round_metrics=rm,
+        )
         history.append(rec)
         _atomic_write_json(history_path, history)
         reload_target = best_ckpt if best_ckpt.exists() else latest_ckpt
@@ -625,7 +766,12 @@ async def _run_async_pipeline(
         print(
             f"[async_rl] HOT-RELOADED round {round_idx}/{rounds}: "
             f"ensemble={info.get('ensemble_size')} d_model={info.get('d_model')} "
-            f"avg_wave={rec['avg_wave']:.2f} val_loss={rec['val_loss']:.4f} "
+            f"round_avg_w={rec['round_avg_wave']:.2f} (n={rec['round_runs']}, wins={rec['round_wins']}) "
+            f"pool_avg_w={rec['pool_avg_wave']:.2f} "
+            f"shop(buy={rec['shop_buy_pct']:.1f}%, rr={rec['shop_rr_pct']:.1f}%, go={rec['shop_go_pct']:.1f}%, "
+            f"rr_g={rec['rr_spend_pct']:.1f}%, buy_g={rec['buy_spend_pct']:.1f}%) "
+            f"up_rr={rec['upgrade_rr_pct']:.1f}% all_lk_rr={rec['all_locked_rr']} "
+            f"best_ep0={rec['best_ep0']} val_loss={rec['val_loss']:.4f} "
             f"gpu_sec={dt:.1f}s new_runs_during_gpu={runs_during} total_new_runs={completed_runs}",
             flush=True,
         )

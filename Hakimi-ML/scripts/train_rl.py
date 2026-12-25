@@ -1001,12 +1001,49 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
     else:
         rep_member = members[0]
         member_val_losses = [rep_member["best_val_loss"]]
+        member_best_epochs = [int(rep_member["best_epoch"])]
         best_epoch = int(rep_member["best_epoch"])
         best_val_loss = _safe_float(rep_member["best_val_loss"])
         best_metrics = dict(rep_member["best_metrics"])
         history = rep_member["history"]
         num_train = rep_member["num_train_samples"]
         num_val = rep_member["num_val_samples"]
+
+    best_ep0_count = sum(1 for ep in member_best_epochs if int(ep) == 0)
+    # Low-write global historical best snapshot (writes only on strict val_loss improvement).
+    global_best_meta_path = out_dir / "rl_global_best.json"
+    global_best_ckpt_path = out_dir / "rl_agent_global_best.pt"
+    prev_global_val = float("inf")
+    if global_best_meta_path.exists():
+        try:
+            gm = json.loads(global_best_meta_path.read_text(encoding="utf-8"))
+            if isinstance(gm, Mapping) and gm.get("val_loss") is not None:
+                prev_global_val = float(gm["val_loss"])
+        except Exception:
+            prev_global_val = float("inf")
+    if best_path.exists() and float(best_val_loss) < prev_global_val - 1e-6:
+        try:
+            import shutil
+
+            tmp_gb = out_dir / "rl_agent_global_best.pt.tmp"
+            shutil.copy2(best_path, tmp_gb)
+            os.replace(tmp_gb, global_best_ckpt_path)
+            _atomic_write_text(
+                json.dumps(
+                    {
+                        "val_loss": _safe_float(best_val_loss),
+                        "runs": int(dataset_stats.get("runs", 0)),
+                        "avg_wave": _safe_float(dataset_stats.get("avg_wave", 0.0)),
+                        "member_best_epochs": [int(e) for e in member_best_epochs],
+                        "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    },
+                    indent=2,
+                )
+                + "\n",
+                global_best_meta_path,
+            )
+        except Exception:
+            pass
 
     train_wall_sec = time.perf_counter() - t_start
     del init_ckpt, members
@@ -1024,6 +1061,8 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
         "n_layers": int(n_layers),
         "n_heads": int(n_heads),
         "member_val_losses": member_val_losses,
+        "member_best_epochs": [int(e) for e in member_best_epochs],
+        "best_ep0_count": int(best_ep0_count),
         "train_wall_sec": _safe_float(train_wall_sec),
         "epochs": len(history),
         "batch_size": batch_size,
