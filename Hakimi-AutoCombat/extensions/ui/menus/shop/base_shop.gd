@@ -896,6 +896,8 @@ func _vote_shop_player(pi, plan, gold_floor) -> void:
 			if node == null or not node.active or node.item_data == null:
 				continue
 			if _has_wave_start_hp_penalty(node.item_data):
+				if bool(node.locked):
+					_trigger_shop_lock(node, false)
 				continue
 			var buy_key = "%d:%s" % [slot, str(node.item_data.my_id)]
 			if buy_attempted.has(buy_key):
@@ -904,6 +906,8 @@ func _vote_shop_player(pi, plan, gold_floor) -> void:
 					and held_wep_count >= max_weps \
 					and not ShopAdvisor.would_combine(node.item_data, pi)
 			if wep_full_no_combine:
+				if bool(node.locked):
+					_trigger_shop_lock(node, false)
 				continue
 			var price_slot = int(node.value)
 			var affordable = price_slot <= gold and (bool(node.locked) or gold - price_slot >= int(gold_floor))
