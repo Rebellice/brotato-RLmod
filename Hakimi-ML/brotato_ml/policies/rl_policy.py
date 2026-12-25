@@ -239,6 +239,47 @@ class PureRLPolicy:
                 break
         return chosen, chosen != greedy
 
+    def _select_shop_candidate(
+        self, candidates: Sequence[Mapping[str, Any]]
+    ) -> dict[str, Any]:
+        """Select a shop action while preventing random eps/temp noise from triggering absorbing ``go``.
+
+        - Compute greedy argmax over ALL candidates (including ``go``).
+        - If greedy is ``go`` (the model intentionally wants to leave), return ``go`` (explore=False).
+        - Otherwise, if ANY non-``go`` candidate exists (``buy``, ``lock``, or ``reroll``),
+          sample/explore strictly within the non-``go`` subset.
+        - Only when ``candidates`` contains no non-``go`` candidate does ``go`` remain.
+        """
+        if not candidates:
+            return {"action": "go", "index": -1, "explore": False, "score": 0.0}
+        clean_scores = [_finite(c.get("score", 0.0), 0.0) for c in candidates]
+        greedy_pos = max(range(len(candidates)), key=lambda i: clean_scores[i])
+        greedy_cand = candidates[greedy_pos]
+        if str(greedy_cand.get("action", "")) == "go":
+            return {
+                "action": "go",
+                "index": int(greedy_cand.get("index", -1)),
+                "explore": False,
+                "score": float(clean_scores[greedy_pos]),
+            }
+        non_go = [c for c in candidates if str(c.get("action", "")) != "go"]
+        if not non_go:
+            return {
+                "action": str(greedy_cand.get("action", "go")),
+                "index": int(greedy_cand.get("index", -1)),
+                "explore": False,
+                "score": float(clean_scores[greedy_pos]),
+            }
+        sub_scores = [_finite(c.get("score", 0.0), 0.0) for c in non_go]
+        choice_pos, explored = self._sample_index(sub_scores)
+        chosen = non_go[choice_pos]
+        return {
+            "action": str(chosen["action"]),
+            "index": int(chosen["index"]),
+            "explore": bool(explored),
+            "score": float(chosen["score"]),
+        }
+
     def _forward_states(self, states: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         with self._model_lock:
             models = list(self.models)
@@ -659,15 +700,7 @@ class PureRLPolicy:
         if not is_free_reroll:
             candidates.append({"action": "go", "index": -1, "score": shop_go_q})
 
-        scores = [candidate["score"] for candidate in candidates]
-        choice_pos, explored = self._sample_index(scores)
-        chosen = candidates[choice_pos]
-        return {
-            "action": str(chosen["action"]),
-            "index": int(chosen["index"]),
-            "explore": bool(explored),
-            "score": float(chosen["score"]),
-        }
+        return self._select_shop_candidate(candidates)
 
     def decide_upgrade(self, req: Mapping[str, Any]) -> dict[str, Any]:
         offers_raw = req.get("offers")
@@ -1509,17 +1542,7 @@ class PureRLPolicy:
                         "score": float(meta_q_all[meta_pos, 1]),
                     }
                 )
-            scores = [c["score"] for c in candidates]
-            choice_pos, explored = self._sample_index(scores)
-            chosen = candidates[choice_pos]
-            results.append(
-                {
-                    "action": str(chosen["action"]),
-                    "index": int(chosen["index"]),
-                    "explore": bool(explored),
-                    "score": float(chosen["score"]),
-                }
-            )
+            results.append(self._select_shop_candidate(candidates))
         return results
 
 

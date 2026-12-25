@@ -391,6 +391,8 @@ def load_rl_transitions(
                             ]
                             if len(_s_offers) >= 4 and all(_as_bool(o.get("locked", False)) for o in _s_offers):
                                 continue
+                        elif _s_act == "go" and _as_bool(rec.get("explore", False)):
+                            continue
 
             request = rec.get("request") if isinstance(rec.get("request"), Mapping) else {}
             action, action_index = _response_action(rec)

@@ -1129,6 +1129,41 @@ class TestPureRLPolicy(unittest.TestCase):
         self.assertIn(res["action"], ("go", "buy"))
         self.assertNotEqual(res["action"], "lock")
 
+    def test_6_absorbing_go_excluded_from_shop_exploration(self):
+        policy = PureRLPolicy(
+            _STATE["catalog"],
+            _STATE["checkpoint_path"],
+            device="auto",
+            temperature=10.0,
+            epsilon=1.0,
+            wean_alpha=0.0,
+            target_danger=6,
+        )
+        # Non-go candidate beats go -> random exploration MUST stay within non-go (including lock-only!).
+        for cands in (
+            [{"action": "buy", "index": 0, "score": 0.5}, {"action": "go", "index": -1, "score": 0.1}],
+            [{"action": "lock", "index": 0, "score": 0.5}, {"action": "go", "index": -1, "score": 0.1}],
+            [{"action": "reroll", "index": -1, "score": 0.5}, {"action": "go", "index": -1, "score": 0.1}],
+        ):
+            for _ in range(40):
+                res = policy._select_shop_candidate(cands)
+                self.assertNotEqual(res["action"], "go")
+
+        # When greedy IS go, return go with explore=False immediately.
+        go_best = [
+            {"action": "buy", "index": 0, "score": 0.1},
+            {"action": "lock", "index": 1, "score": 0.2},
+            {"action": "go", "index": -1, "score": 0.9},
+        ]
+        res_go = policy._select_shop_candidate(go_best)
+        self.assertEqual(res_go["action"], "go")
+        self.assertFalse(res_go["explore"])
+
+        # When go is the ONLY candidate, return go with explore=False.
+        res_only = policy._select_shop_candidate([{"action": "go", "index": -1, "score": 0.1}])
+        self.assertEqual(res_only["action"], "go")
+        self.assertFalse(res_only["explore"])
+
 
 class TestCollectorExploreWeapons(unittest.TestCase):
     def test_1_explore_weapons_samples_multiple_non_trap_weapons(self):
