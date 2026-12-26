@@ -179,6 +179,75 @@ class TestWaveProfilesAndWorldModel(unittest.TestCase):
         self.assertEqual(counts["11"]["total"], 150)
         self.assertEqual(counts["11"]["died"], 30)
 
+    def test_6_wave_emb_hist_causal_dedup_and_nan_auc(self):
+        # NaN scores must be filtered cleanly without hanging.
+        self.assertAlmostEqual(
+            roc_auc_score([0, 1, 0, 1], [0.1, 0.9, float("nan"), 0.8]), 1.0, places=6
+        )
+
+        # Duplicate (run_id, wave) across dirs must deduplicate (earlier dir wins) and hist_vec must be strictly causal.
+        with tempfile.TemporaryDirectory() as tmp1, tempfile.TemporaryDirectory() as tmp2:
+            def _write_run(d: str, gold_w1: int, dmg_w2: float) -> None:
+                recs = [{"type": "run_start", "run_id": "dup-run", "character_id": "character_well_rounded", "danger": 6}]
+                for w in (1, 2, 3):
+                    st = _sample_state(wave=w, danger=6, hp=30.0)
+                    st["gold"] = gold_w1 if w == 1 else 20
+                    recs.append({"type": "decide_shop", "run_id": "dup-run", "build_state": st, "request": {"offers": []}, "response": {"action": "go"}})
+                    recs.append({
+                        "type": "wave_end",
+                        "run_id": "dup-run",
+                        "wave": w,
+                        "result": "ok",
+                        "gold_earned": 30,
+                        "damage_taken": dmg_w2 if w == 2 else 0.0,
+                        "hits_taken": 3 if (w == 2 and dmg_w2 > 0) else 0,
+                        "build_state": st,
+                    })
+                recs.append({"type": "run_end", "run_id": "dup-run", "final_wave": 3, "won": False})
+                (Path(d) / "dup.jsonl").write_text("\n".join(json.dumps(r) for r in recs) + "\n", encoding="utf-8")
+
+            _write_run(tmp1, gold_w1=11, dmg_w2=0.0)
+            _write_run(tmp2, gold_w1=99, dmg_w2=15.0)
+            samples, stats = load_combat_wave_samples([tmp1, tmp2], self.catalog, self.profiles, target_danger=6)
+            self.assertEqual(stats["total_waves"], 3)
+            self.assertEqual(stats["duplicates_dropped"], 3)
+            # First dir (gold=11, dmg_w2=0) won over second dir (gold=99, dmg_w2=15).
+            self.assertAlmostEqual(
+                float(samples[0]["build_feats"]["context_vec"][2]),
+                math.log1p(11.0) / math.log1p(1000.0),
+                places=3,
+            )
+            # Wave 1 has no prior history; Wave 2 saw Wave 1 (dmg=0).
+            self.assertEqual(float(samples[0]["hist_vec"][0]), 0.0)
+            self.assertEqual(float(samples[1]["hist_vec"][0]), 1.0)
+            self.assertEqual(float(samples[1]["hist_vec"][1]), 0.0)
+
+            # Mutating wave 2 outcome must NOT change wave 2's own hist_vec, only wave 3's.
+            _write_run(tmp1, gold_w1=11, dmg_w2=24.0)
+            samples_b, _ = load_combat_wave_samples([tmp1], self.catalog, self.profiles, target_danger=6)
+            self.assertTrue(np.allclose(samples[1]["hist_vec"], samples_b[1]["hist_vec"]))
+            self.assertGreater(float(samples_b[2]["hist_vec"][1]), float(samples[2]["hist_vec"][1]))
+            self.assertGreater(float(samples_b[2]["hist_vec"][7]), float(samples[2]["hist_vec"][7]))
+
+        batch = stack_wave_samples_to_device(samples_b, torch.device("cpu"))
+        m = CombatWorldModel(
+            self.catalog.num_augments,
+            feat_dim=self.catalog.feat_dim,
+            d_model=32,
+            n_layers=1,
+            use_wave_physics=True,
+            use_wave_emb=True,
+            wave_emb_dim=8,
+            use_hist=True,
+        )
+        loss, metrics = compute_world_model_loss(m, batch, wave_reg=0.5)
+        self.assertTrue(torch.isfinite(loss))
+        loss.backward()
+        self.assertTrue(all(torch.isfinite(v) for v in metrics.values()))
+        self.assertIsNotNone(m.wave_embedding.weight.grad)
+        self.assertIsNotNone(m.wave_bias_res.weight.grad)
+        self.assertGreater(float(m.wave_bias_res.weight.grad.abs().sum()), 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

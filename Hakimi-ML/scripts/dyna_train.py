@@ -113,7 +113,11 @@ def train_world_model_ensemble(
         "n_heads": 4,
         "dropout": float(dropout),
         "use_wave_physics": True,
+        "use_wave_emb": True,
+        "wave_emb_dim": 16,
+        "use_hist": True,
     }
+    wave_reg = 0.5
 
     k_ens = max(1, int(ensemble_size))
     sds: list[dict[str, torch.Tensor]] = []
@@ -149,7 +153,7 @@ def train_world_model_ensemble(
             for st in range(0, n_tr, batch_size):
                 batch = _slice_batch(tr_store, perm[st : st + batch_size])
                 opt.zero_grad(set_to_none=True)
-                loss, _ = compute_world_model_loss(model, batch)
+                loss, _ = compute_world_model_loss(model, batch, wave_reg=wave_reg)
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
                 opt.step()
@@ -254,22 +258,51 @@ def train_world_model_ensemble(
     dstats["locked_reliable_waves"] = locked_sorted
     dstats["wave_reliability_stats"] = wave_rel_stats
     best_i = min(range(k_ens), key=lambda i: val_losses[i])
-    payload = {
-        "checkpoint_version": 2,
-        "ensemble_size": k_ens,
-        "model_kwargs": model_kwargs,
-        "model_state_dict": sds[best_i],
-        "ensemble_state_dicts": sds,
-        "member_val_losses": val_losses,
-        "member_best_epochs": best_epochs,
-        "dataset_stats": dstats,
-        "max_reliable_wave": max_rel_wave,
-        "locked_reliable_waves": locked_sorted,
-        "wave_reliability_stats": wave_rel_stats,
-        "target_danger": int(target_danger),
-    }
-    _atomic_torch_save(payload, out_path)
-    del samples, catalog, profiles, sds, payload
+    new_mean_val = round(sum(val_losses) / k_ens, 4)
+
+    # Regression guard: when architecture matches an existing checkpoint, never overwrite a better mean_val_loss.
+    prev_best_val: float | None = None
+    prev_same_arch = False
+    if out_path.exists():
+        try:
+            prev_ck = torch.load(out_path, map_location="cpu", weights_only=False)
+            if isinstance(prev_ck, Mapping) and prev_ck.get("model_kwargs") == model_kwargs:
+                prev_same_arch = True
+                prev_losses = prev_ck.get("member_val_losses")
+                if isinstance(prev_losses, list) and prev_losses:
+                    prev_best_val = float(sum(float(x) for x in prev_losses) / len(prev_losses))
+            del prev_ck
+        except Exception:
+            prev_best_val = None
+            prev_same_arch = False
+
+    kept_previous = False
+    if prev_same_arch and prev_best_val is not None and new_mean_val >= prev_best_val:
+        kept_previous = True
+        print(
+            f"[dyna_wm] regression guard: keeping existing {out_path} "
+            f"(prev_mean_val={prev_best_val:.4f} <= new_mean_val={new_mean_val:.4f})",
+            flush=True,
+        )
+    else:
+        payload = {
+            "checkpoint_version": 2,
+            "ensemble_size": k_ens,
+            "model_kwargs": model_kwargs,
+            "model_state_dict": sds[best_i],
+            "ensemble_state_dicts": sds,
+            "member_val_losses": val_losses,
+            "member_best_epochs": best_epochs,
+            "dataset_stats": dstats,
+            "max_reliable_wave": max_rel_wave,
+            "locked_reliable_waves": locked_sorted,
+            "wave_reliability_stats": wave_rel_stats,
+            "target_danger": int(target_danger),
+        }
+        _atomic_torch_save(payload, out_path)
+        del payload
+
+    del samples, catalog, profiles, sds
     gc.collect()
     if device.type == "cuda" and torch.cuda.is_available():
         torch.cuda.empty_cache()
@@ -281,7 +314,9 @@ def train_world_model_ensemble(
         "max_reliable_wave": max_rel_wave,
         "locked_reliable_waves": locked_sorted,
         "wave_reliability_stats": wave_rel_stats,
-        "mean_val_loss": round(sum(val_losses) / k_ens, 4),
+        "mean_val_loss": prev_best_val if (kept_previous and prev_best_val is not None) else new_mean_val,
+        "new_mean_val_loss": new_mean_val,
+        "kept_previous": kept_previous,
         "member_val_losses": val_losses,
         "elapsed_sec": round(elapsed, 1),
     }
@@ -292,8 +327,9 @@ def train_world_model_ensemble(
             f" | stop W{max_rel_wave + 1}: n={next_w_info['n']} hw=+/-{next_w_info['wilson_hw']:.3f} "
             f"gain={next_w_info['bce_gain']:+.4f} p={next_w_info['p_better']:.4f} ({next_w_info['reason']})"
         )
+    action_label = "evaluated (kept previous)" if kept_previous else f"saved {k_ens}-ensemble to {out_path}"
     print(
-        f"[dyna_wm] saved {k_ens}-ensemble to {out_path} in {elapsed:.1f}s "
+        f"[dyna_wm] {action_label} in {elapsed:.1f}s "
         f"(mean_val={info['mean_val_loss']:.4f}, max_reliable_wave={max_rel_wave} locked={locked_sorted}{stop_note})",
         flush=True,
     )

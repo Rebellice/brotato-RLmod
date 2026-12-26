@@ -7,6 +7,7 @@ Emits canonical Hakimi-ML JSONL trajectories so ``load_rl_transitions`` and
 from __future__ import annotations
 
 import copy
+import inspect
 import json
 import math
 import random
@@ -21,7 +22,15 @@ import torch
 
 from ..catalog import HextechCatalog, load_catalog
 from ..features import encode_build_state
-from ..models.world_model import CombatWorldModel, stack_wave_samples_to_device
+from ..models.world_model import (
+    CombatWorldModel,
+    DEFAULT_HIST_VEC,
+    MAX_WAVE_EMB_IDX,
+    history_vector_from_state,
+    init_history_state,
+    stack_wave_samples_to_device,
+    update_history_state,
+)
 from ..wave_data import (
     WaveProfileTable,
     encode_wave_matchup_features,
@@ -182,13 +191,14 @@ class WorldModelCombatOracle:
         danger: int,
         catalog: HextechCatalog,
         profiles: WaveProfileTable,
+        hist_vecs: Sequence[np.ndarray] | None = None,
     ) -> dict[str, np.ndarray]:
         n = len(pre_states)
         if n == 0:
             empty = np.zeros((0,), dtype=np.float32)
             return {"p_mean": empty, "p_std": empty, "gold_mean": empty, "dmg_mean": empty, "hits_mean": empty}
         packed = []
-        for st, w in zip(pre_states, waves):
+        for idx, (st, w) in enumerate(zip(pre_states, waves)):
             q_state = st
             if not self.has_fixed_5_stats and isinstance(st.get("stats"), Mapping):
                 # Align inputs with legacy real logs where these 5 keys were always null/0.0.
@@ -197,12 +207,15 @@ class WorldModelCombatOracle:
                 for lk in _LEGACY_NULL_STATS:
                     st_stats[lk] = 0.0
                 q_state["stats"] = st_stats
+            hv = hist_vecs[idx] if (hist_vecs is not None and idx < len(hist_vecs)) else DEFAULT_HIST_VEC
             packed.append(
                 {
                     "build_feats": encode_build_state(q_state, catalog),
                     "wave_physics": encode_wave_matchup_features(
                         q_state, profiles, target_wave=int(w), target_danger=int(danger)
                     ),
+                    "wave_idx": int(max(0, min(MAX_WAVE_EMB_IDX, int(w)))),
+                    "hist_vec": np.asarray(hv, dtype=np.float32),
                     "gold_ceiling": np.float32(
                         expected_wave_gold_ceiling(
                             q_state, profiles, target_wave=int(w), target_danger=int(danger)
@@ -1949,11 +1962,23 @@ def rollout_simulated_episodes(
             )
         run_counter += cur_b
 
+        oracle_params = inspect.signature(oracle.predict_batch).parameters
+        oracle_accepts_hist = (
+            "hist_vecs" in oracle_params
+            or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in oracle_params.values())
+        )
+        hist_trackers: dict[str, dict[str, float | int]] = {
+            env.run_id: init_history_state() for env in envs
+        }
         active = envs
         while active:
             pre_states = prepare_wave_batch(active, policy)
             waves = [env.wave for env in active]
-            preds = oracle.predict_batch(pre_states, waves, int(danger), cat, prof)
+            if oracle_accepts_hist:
+                hist_vecs = [history_vector_from_state(hist_trackers[env.run_id]) for env in active]
+                preds = oracle.predict_batch(pre_states, waves, int(danger), cat, prof, hist_vecs=hist_vecs)
+            else:
+                preds = oracle.predict_batch(pre_states, waves, int(danger), cat, prof)
             next_active: list[BrotatoSimEnv] = []
             for idx, env in enumerate(active):
                 pm = float(preds["p_mean"][idx])
@@ -1964,6 +1989,20 @@ def rollout_simulated_episodes(
                 gold_est = max(5.0, float(preds["gold_mean"][idx]) * math.exp(env.rng.gauss(0.0, 0.10)))
                 dmg_est = max(0.0, float(preds["dmg_mean"][idx]) * math.exp(env.rng.gauss(0.0, 0.18)))
                 hits_est = max(0.0, float(preds["hits_mean"][idx]))
+                pre_st = pre_states[idx]
+                pre_stats = pre_st.get("stats") if isinstance(pre_st.get("stats"), Mapping) else {}
+                pre_max_hp = max(1.0, float(pre_stats.get("stat_max_hp", pre_st.get("hp_max", 10.0)) or 10.0))
+                pre_gceil = expected_wave_gold_ceiling(
+                    pre_st, prof, target_wave=int(waves[idx]), target_danger=int(danger)
+                )
+                update_history_state(
+                    hist_trackers[env.run_id],
+                    damage_taken=dmg_est,
+                    hits_taken=hits_est,
+                    gold_earned=gold_est,
+                    gold_ceiling=pre_gceil,
+                    max_hp=pre_max_hp,
+                )
                 env.settle_wave(
                     survived=survived,
                     gold_earned=gold_est,
@@ -1971,6 +2010,7 @@ def rollout_simulated_episodes(
                     hits_taken=hits_est,
                 )
                 if env.done:
+                    hist_trackers.pop(env.run_id, None)
                     ep_path = target_dir / f"{env.run_id}.jsonl"
                     ep_path.write_text(
                         "\n".join(json.dumps(r, ensure_ascii=False) for r in env.records) + "\n",

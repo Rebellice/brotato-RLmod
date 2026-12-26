@@ -41,6 +41,103 @@ from ..wave_data import (
 )
 from .rl_agent_net import _masked_pool, _mlp
 
+HIST_DIM = 8
+MAX_WAVE_EMB_IDX = 24
+DEFAULT_HIST_VEC = np.asarray([0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 1.0, 0.0], dtype=np.float32)
+
+
+def init_history_state() -> dict[str, float | int]:
+    """Create an empty strictly causal prior-wave combat history tracker."""
+    return {
+        "prev_cnt": 0,
+        "ema_dmg": 0.0,
+        "ema_hits": 0.0,
+        "max_dmg_norm": 0.0,
+        "zero_cnt": 0,
+        "prev_dmg_norm": 0.0,
+        "prev2_dmg_norm": 0.0,
+        "prev_gold_ratio": 1.0,
+        "prev_dmg_hp_ratio": 0.0,
+    }
+
+
+def history_vector_from_state(st: Mapping[str, float | int]) -> np.ndarray:
+    """Encode the current causal tracker (strictly prior waves) as an 8D vector."""
+    prev_cnt = int(st.get("prev_cnt", 0))
+    has_hist = 1.0 if prev_cnt > 0 else 0.0
+    zero_frac = (float(st.get("zero_cnt", 0)) / float(prev_cnt)) if prev_cnt > 0 else 0.5
+    return np.asarray(
+        [
+            has_hist,
+            float(st.get("ema_dmg", 0.0)),
+            float(st.get("max_dmg_norm", 0.0)),
+            zero_frac,
+            float(st.get("ema_hits", 0.0)),
+            float(st.get("prev2_dmg_norm", 0.0)),
+            float(st.get("prev_gold_ratio", 1.0)),
+            float(st.get("prev_dmg_hp_ratio", 0.0)),
+        ],
+        dtype=np.float32,
+    )
+
+
+def update_history_state(
+    st: dict[str, float | int],
+    *,
+    damage_taken: float,
+    hits_taken: float,
+    gold_earned: float,
+    gold_ceiling: float,
+    max_hp: float,
+) -> None:
+    """Advance causal history tracker with a finished wave's outcome."""
+    dmg = max(0.0, _finite(damage_taken, 0.0))
+    hits = max(0.0, _finite(hits_taken, 0.0))
+    gold = max(0.0, _finite(gold_earned, 0.0))
+    gceil = max(10.0, _finite(gold_ceiling, 10.0))
+    hp = max(1.0, _finite(max_hp, 1.0))
+    dn = min(2.0, math.log1p(dmg) / math.log1p(100.0))
+    hn = min(2.0, hits / 20.0)
+    prev_cnt = int(st.get("prev_cnt", 0))
+    if prev_cnt == 0:
+        st["ema_dmg"] = dn
+        st["ema_hits"] = hn
+    else:
+        st["ema_dmg"] = 0.5 * dn + 0.5 * float(st["ema_dmg"])
+        st["ema_hits"] = 0.5 * hn + 0.5 * float(st["ema_hits"])
+    st["max_dmg_norm"] = max(float(st["max_dmg_norm"]), dn)
+    if dmg < 0.5:
+        st["zero_cnt"] = int(st["zero_cnt"]) + 1
+    st["prev2_dmg_norm"] = float(st["prev_dmg_norm"])
+    st["prev_dmg_norm"] = dn
+    st["prev_gold_ratio"] = min(3.0, gold / gceil)
+    st["prev_dmg_hp_ratio"] = min(2.0, dmg / hp)
+    st["prev_cnt"] = prev_cnt + 1
+
+
+def attach_history_features(samples: list[dict[str, Any]]) -> None:
+    """Attach ``wave_idx`` and strictly causal ``hist_vec`` (``wave < w`` only)."""
+    by_run: dict[str, list[dict[str, Any]]] = {}
+    for s in samples:
+        by_run.setdefault(str(s.get("run_id", "")), []).append(s)
+    for rows in by_run.values():
+        rows.sort(key=lambda r: int(r.get("wave", 0)))
+        tracker = init_history_state()
+        for r in rows:
+            r["wave_idx"] = int(max(0, min(MAX_WAVE_EMB_IDX, int(r.get("wave", 0)))))
+            r["hist_vec"] = history_vector_from_state(tracker)
+            bf = r.get("build_feats") or {}
+            sv = bf.get("stats_vec")
+            max_hp = (float(sv[0]) * 100.0) if (sv is not None and len(sv) > 0) else 10.0
+            update_history_state(
+                tracker,
+                damage_taken=float(r.get("damage_taken", 0.0)),
+                hits_taken=float(r.get("hits_taken", 0.0)),
+                gold_earned=float(r.get("gold_earned", 0.0)),
+                gold_ceiling=float(r.get("gold_ceiling", 10.0)),
+                max_hp=max_hp,
+            )
+
 
 def _finite(value: Any, default: float = 0.0) -> float:
     try:
@@ -244,11 +341,33 @@ def load_combat_wave_samples(
 
         runs_used += 1
 
+    # Deduplicate (run_id, wave) preserving first occurrence (earlier dirs take precedence).
+    deduped: list[dict[str, Any]] = []
+    seen_rw: set[tuple[str, int]] = set()
+    duplicates_dropped = 0
+    for s in samples:
+        key = (str(s.get("run_id", "")), int(s.get("wave", 0)))
+        if key in seen_rw:
+            duplicates_dropped += 1
+            continue
+        seen_rw.add(key)
+        deduped.append(s)
+    samples = deduped
+    attach_history_features(samples)
+
+    wave_counts = {}
+    survive_count = 0
+    for s in samples:
+        w = int(s["wave"])
+        wave_counts[w] = wave_counts.get(w, 0) + 1
+        survive_count += int(float(s["survived"]) > 0.5)
+
     max_reliable_wave, wave_outcome_counts = compute_max_reliable_wave(samples)
     stats = {
         "runs_used": runs_used,
         "runs_skipped_danger": runs_skipped_danger,
         "runs_skipped_incomplete": runs_skipped_incomplete,
+        "duplicates_dropped": duplicates_dropped,
         "total_waves": len(samples),
         "survive_rate": survive_count / max(1, len(samples)),
         "wave_counts": {str(k): v for k, v in sorted(wave_counts.items())},
@@ -494,6 +613,9 @@ class CombatWorldModel(nn.Module):
         n_layers: int = 2,
         dropout: float = 0.25,
         use_wave_physics: bool = True,
+        use_wave_emb: bool = False,
+        wave_emb_dim: int = 16,
+        use_hist: bool = False,
     ) -> None:
         super().__init__()
         self.num_augments = int(num_augments)
@@ -501,6 +623,9 @@ class CombatWorldModel(nn.Module):
         self.wave_physics_dim = int(wave_physics_dim)
         self.d_model = int(d_model)
         self.use_wave_physics = bool(use_wave_physics)
+        self.use_wave_emb = bool(use_wave_emb)
+        self.wave_emb_dim = int(wave_emb_dim)
+        self.use_hist = bool(use_hist)
         self.vocab_size = self.num_augments + 2
 
         self.char_embedding = nn.Embedding(NUM_CHAR_BUCKETS, char_emb_dim)
@@ -537,7 +662,8 @@ class CombatWorldModel(nn.Module):
         self.trunk_norm = nn.LayerNorm(d_model)
 
         if self.use_wave_physics:
-            self.wave_physics_encoder = _mlp(wave_physics_dim, d_model, d_model, dropout)
+            extra_wp = (self.wave_emb_dim if self.use_wave_emb else 0) + (HIST_DIM if self.use_hist else 0)
+            self.wave_physics_encoder = _mlp(wave_physics_dim + extra_wp, d_model, d_model, dropout)
             self.physics_fuse = _mlp(d_model * 3, d_model, d_model, dropout)
             self.physics_norm = nn.LayerNorm(d_model)
             self.gold_ratio_head = _mlp(d_model, d_model, 1, dropout)
@@ -547,11 +673,20 @@ class CombatWorldModel(nn.Module):
             self.physics_norm = None
             self.gold_direct_head = _mlp(d_model, d_model, 1, dropout)
 
+        if self.use_wave_emb:
+            self.wave_embedding = nn.Embedding(MAX_WAVE_EMB_IDX + 1, self.wave_emb_dim)
+            self.wave_bias_res = nn.Embedding(MAX_WAVE_EMB_IDX + 1, 1)
+        else:
+            self.wave_embedding = None
+            self.wave_bias_res = None
+
         self.survive_head = _mlp(d_model, d_model, 1, dropout)
         self.dmg_head = _mlp(d_model, d_model, 1, dropout)
         self.hits_head = _mlp(d_model, d_model, 1, dropout)
 
         self._init_weights()
+        if self.wave_bias_res is not None:
+            nn.init.zeros_(self.wave_bias_res.weight)
 
     def _init_weights(self) -> None:
         for module in self.modules():
@@ -622,8 +757,13 @@ class CombatWorldModel(nn.Module):
         h = self.trunk_norm(self.trunk(fused) + fused)
 
         if self.use_wave_physics:
-            wp = batch["wave_physics"].to(dtype=h.dtype)
-            w_h = self.wave_physics_encoder(wp)
+            wp_parts = [batch["wave_physics"].to(dtype=h.dtype)]
+            if self.use_wave_emb and self.wave_embedding is not None:
+                w_idx = batch["wave_idx"].long().clamp(0, MAX_WAVE_EMB_IDX)
+                wp_parts.append(self.wave_embedding(w_idx))
+            if self.use_hist:
+                wp_parts.append(batch["hist_vec"].to(dtype=h.dtype))
+            w_h = self.wave_physics_encoder(torch.cat(wp_parts, dim=-1))
             h = self.physics_norm(self.physics_fuse(torch.cat([h, w_h, h * w_h], dim=-1)) + h)
             # Structured gold prediction: bounded collection/kill multiplier * exact wave gold ceiling.
             gold_ceil = batch["gold_ceiling"].to(dtype=h.dtype).clamp_min(10.0)
@@ -635,6 +775,9 @@ class CombatWorldModel(nn.Module):
             gold_pred = torch.expm1(gold_log_pred.clamp_max(10.0))
 
         survive_logit = self.survive_head(h).squeeze(-1)
+        if self.use_wave_emb and self.wave_bias_res is not None:
+            w_idx = batch["wave_idx"].long().clamp(0, MAX_WAVE_EMB_IDX)
+            survive_logit = survive_logit + self.wave_bias_res(w_idx).squeeze(-1)
         dmg_log_pred = F.softplus(self.dmg_head(h).squeeze(-1))
         hits_log_pred = F.softplus(self.hits_head(h).squeeze(-1))
         return {
@@ -649,7 +792,10 @@ class CombatWorldModel(nn.Module):
 
 
 def compute_world_model_loss(
-    model: CombatWorldModel, batch: Mapping[str, torch.Tensor]
+    model: CombatWorldModel,
+    batch: Mapping[str, torch.Tensor],
+    *,
+    wave_reg: float = 0.0,
 ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
     out = model(batch)
     y_surv = batch["survived"].to(dtype=out["survive_logit"].dtype).clamp(0.0, 1.0)
@@ -662,7 +808,14 @@ def compute_world_model_loss(
     dmg_loss = F.smooth_l1_loss(out["dmg_log_pred"], y_dmg_log)
     hits_loss = F.smooth_l1_loss(out["hits_log_pred"], y_hits_log)
 
-    total = 1.5 * bce + 1.0 * gold_loss + 0.5 * dmg_loss + 0.25 * hits_loss
+    reg = torch.zeros((), dtype=bce.dtype, device=bce.device)
+    if wave_reg > 0.0 and getattr(model, "use_wave_emb", False):
+        if model.wave_bias_res is not None:
+            reg = reg + float(wave_reg) * model.wave_bias_res.weight.pow(2).mean()
+        if model.wave_embedding is not None:
+            reg = reg + 0.2 * float(wave_reg) * model.wave_embedding.weight.pow(2).mean()
+
+    total = 1.5 * bce + 1.0 * gold_loss + 0.5 * dmg_loss + 0.25 * hits_loss + reg
     return total, {
         "loss": total.detach(),
         "bce": bce.detach(),
@@ -687,9 +840,20 @@ def stack_wave_samples_to_device(
         arr = np.asarray([s[name] for s in samples], dtype=np.float32)
         return torch.from_numpy(np.ascontiguousarray(arr)).to(device=device, dtype=torch.float32)
 
+    wave_idx_arr = np.asarray(
+        [max(0, min(MAX_WAVE_EMB_IDX, int(s.get("wave_idx", s.get("wave", 0))))) for s in samples],
+        dtype=np.int64,
+    )
+    hist_arr = np.stack(
+        [np.asarray(s.get("hist_vec", DEFAULT_HIST_VEC), dtype=np.float32) for s in samples],
+        axis=0,
+    )
+
     return {
         "build_feats": bf,
         "wave_physics": _fvec("wave_physics"),
+        "wave_idx": torch.from_numpy(np.ascontiguousarray(wave_idx_arr)).to(device=device, dtype=torch.long),
+        "hist_vec": torch.from_numpy(np.ascontiguousarray(hist_arr)).to(device=device, dtype=torch.float32),
         "gold_ceiling": _fvec("gold_ceiling"),
         "survived": _fvec("survived"),
         "gold_earned": _fvec("gold_earned"),
@@ -699,8 +863,13 @@ def stack_wave_samples_to_device(
 
 
 def roc_auc_score(y_true: Sequence[float], y_score: Sequence[float]) -> float:
-    """Pure-Python Mann-Whitney ROC-AUC handling ties."""
-    pairs = sorted(zip(y_score, y_true), key=lambda x: x[0])
+    """Pure-Python Mann-Whitney ROC-AUC handling ties and filtering non-finite scores."""
+    pairs = [
+        (float(sc), float(y))
+        for sc, y in zip(y_score, y_true)
+        if math.isfinite(float(sc)) and math.isfinite(float(y))
+    ]
+    pairs.sort(key=lambda x: x[0])
     n_pos = sum(1 for _, y in pairs if y > 0.5)
     n_neg = len(pairs) - n_pos
     if n_pos == 0 or n_neg == 0:
@@ -764,8 +933,14 @@ def spearman_corr(a: np.ndarray, b: np.ndarray) -> float:
 
 __all__ = [
     "CombatWorldModel",
+    "DEFAULT_HIST_VEC",
+    "HIST_DIM",
+    "MAX_WAVE_EMB_IDX",
+    "attach_history_features",
     "compute_world_model_loss",
     "ece_score",
+    "history_vector_from_state",
+    "init_history_state",
     "load_combat_wave_samples",
     "regression_r2",
     "roc_auc_score",
@@ -773,4 +948,5 @@ __all__ = [
     "split_wave_samples_kfold",
     "split_wave_samples_train_val_test",
     "stack_wave_samples_to_device",
+    "update_history_state",
 ]
