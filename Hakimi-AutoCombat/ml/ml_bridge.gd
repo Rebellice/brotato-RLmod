@@ -25,6 +25,7 @@ var _collect_combat: bool = false
 var _target_chars: Array = []
 var _target_danger: int = 5
 var _mode: String = "collect"
+var _worker_id: int = -1
 var _hextech_installed: bool = false
 
 var _peer = null
@@ -263,6 +264,8 @@ func _load_startup_config() -> void:
 		_autoloop = _truthy(args.get("ml-autoloop", args.get("ml_autoloop")))
 	if args.has("ml-headless") or args.has("ml_headless"):
 		_headless_render = _truthy(args.get("ml-headless", args.get("ml_headless")))
+	if args.has("ml-worker-id") or args.has("ml_worker_id"):
+		_worker_id = _to_int(args.get("ml-worker-id", args.get("ml_worker_id")), -1)
 
 
 func _detect_hextech_installed() -> bool:
@@ -579,7 +582,8 @@ func _on_connected() -> void:
 		"type": "hello",
 		"protocol_version": PROTOCOL_VERSION,
 		"mod_version": MOD_VERSION,
-		"hextech_installed": _hextech_installed
+		"hextech_installed": _hextech_installed,
+		"worker_id": _worker_id
 	}, 500)
 	if not _connected or _peer == null:
 		return

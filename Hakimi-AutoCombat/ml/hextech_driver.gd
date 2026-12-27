@@ -55,6 +55,11 @@ func _process(_delta: float) -> void:
 				continue
 			if _handle_selection(node, bridge, now):
 				return
+	var ring_panels = _find_ring_panels()
+	for rp in ring_panels:
+		if is_instance_valid(rp):
+			_handle_ring_panel(rp, now)
+			return
 	var choices = _find_choice_windows()
 	for w in choices:
 		if is_instance_valid(w):
@@ -399,6 +404,77 @@ func _choice_option_valid(w, i: int) -> bool:
 	return true
 
 
+func _is_ring_panel(node) -> bool:
+	if node == null or not is_instance_valid(node):
+		return false
+	if node.is_queued_for_deletion():
+		return false
+	if not node.has_signal("chosen"):
+		return false
+	if not node.has_method("toggle") or not node.has_method("confirm"):
+		return false
+	if not ("stats" in node) or not ("picked" in node) or not ("done" in node):
+		return false
+	return true
+
+
+func _scan_ring_panels(node, out: Array, seen: Dictionary) -> void:
+	if node == null:
+		return
+	if _is_ring_panel(node):
+		var id = node.get_instance_id()
+		if not seen.has(id):
+			seen[id] = true
+			out.push_back(node)
+	for c in node.get_children():
+		_scan_ring_panels(c, out, seen)
+
+
+func _find_ring_panels() -> Array:
+	var out: Array = []
+	var seen: Dictionary = {}
+	var tree = get_tree()
+	if tree == null or tree.root == null:
+		return out
+	_scan_ring_panels(tree.root, out, seen)
+	return out
+
+
+func _handle_ring_panel(rp, now: int) -> void:
+	if rp == null or not is_instance_valid(rp) or bool(rp.done):
+		return
+	var loop_size = 4
+	if ("loop" in rp) and rp.loop != null and ("LOOP_SIZE" in rp.loop):
+		loop_size = int(rp.loop.LOOP_SIZE)
+	var avail = rp.stats if (rp.stats is Array) else []
+	if avail.size() < loop_size:
+		return
+	var preferred = [
+		"stat_max_hp",
+		"stat_armor",
+		"stat_percent_damage",
+		"stat_attack_speed",
+		"stat_dodge",
+		"stat_speed",
+		"stat_luck",
+		"stat_harvesting",
+	]
+	for st in preferred:
+		if rp.picked.size() >= loop_size:
+			break
+		if avail.has(st) and not rp.picked.has(st):
+			rp.toggle(st)
+	for st in avail:
+		if rp.picked.size() >= loop_size:
+			break
+		if not rp.picked.has(st):
+			rp.toggle(st)
+	if rp.picked.size() >= loop_size:
+		print("BOTLOG ML hextech_ring_panel confirm picked=%s" % str(rp.picked))
+		rp.confirm()
+		_pause_after_action(now)
+
+
 func _handle_choice_window(w, now: int) -> void:
 	if w == null or not is_instance_valid(w):
 		return
@@ -407,6 +483,13 @@ func _handle_choice_window(w, now: int) -> void:
 	if ("chosen" in w) and int(w.chosen) >= 0:
 		return
 	if ("_cancelled" in w) and bool(w._cancelled):
+		return
+	# elite_window.gd (mark_of_the_weak) overrides pick(i) as a TOGGLE rather than a submit!
+	# Calling pick(0) repeatedly loops select/deselect forever at 100% CPU; skip() submits cleanly.
+	if ("wanted" in w) and ("taken" in w) and w.has_method("skip"):
+		print("BOTLOG ML hextech_elite_window skip")
+		w.skip()
+		_pause_after_action(now)
 		return
 	var opts = w.options if ("options" in w) else null
 	var n_opts = opts.size() if (opts != null and opts is Array) else 0

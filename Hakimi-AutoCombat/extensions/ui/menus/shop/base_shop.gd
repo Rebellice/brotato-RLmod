@@ -891,6 +891,22 @@ func _vote_shop_player(pi, plan, gold_floor) -> void:
 		var held_wep_count = RunData.get_player_weapons(pi).size()
 		var max_weps = int(RunData.get_max_weapons(pi)) if RunData.has_method("get_max_weapons") else 6
 		var slot = 0
+		var active_count = 0
+		var locked_count = 0
+		var locked_nodes = []
+		var all_locked_affordable = true
+		for _cnode in container._shop_items:
+			if _cnode == null or not _cnode.active or _cnode.item_data == null:
+				continue
+			active_count += 1
+			if bool(_cnode.locked):
+				locked_count += 1
+				locked_nodes.push_back(_cnode)
+				if int(_cnode.value) > gold:
+					all_locked_affordable = false
+		var unlocked_count = max(0, active_count - locked_count)
+		# Keep at least 1 unlocked slot so the bot never traps itself in a 4/4 locked shop deadlock.
+		var allow_new_lock = unlocked_count >= 2
 		for node in container._shop_items:
 			slot += 1
 			if node == null or not node.active or node.item_data == null:
@@ -912,7 +928,7 @@ func _vote_shop_player(pi, plan, gold_floor) -> void:
 			var price_slot = int(node.value)
 			var affordable = price_slot <= gold and (bool(node.locked) or gold - price_slot >= int(gold_floor))
 			if not affordable:
-				if not ml_active or bool(node.locked):
+				if not ml_active or bool(node.locked) or not allow_new_lock:
 					continue
 				var lock_oid = "lock%d" % slot
 				var lock_key = "%d:%s" % [slot, str(node.item_data.my_id)]
@@ -931,7 +947,10 @@ func _vote_shop_player(pi, plan, gold_floor) -> void:
 			if _rnode == null or not _rnode.active or _rnode.item_data == null or not bool(_rnode.locked):
 				has_rerollable_slot = true
 				break
+		# Avoid early-wave 1-slot free-reroll hangs (seen with gold_quick_thinking + 3 locked slots in W1-W2).
+		var early_free_1slot_hazard = free and RunData.current_wave <= 2 and unlocked_count <= 1
 		var can_reroll = has_rerollable_slot \
+				and (not early_free_1slot_hazard) \
 				and (free or gold - price >= int(plan["reroll_keep"])) \
 				and rerolls < int(plan["max_rerolls"]) + VOTE_EXTRA_REROLLS
 		if can_reroll:
@@ -959,6 +978,11 @@ func _vote_shop_player(pi, plan, gold_floor) -> void:
 			break
 		var oid = options[choice]["id"]
 		if oid == "done":
+			# Release a jammed all-locked shop when the policy leaves with plenty of gold and declined affordable items.
+			if ml_active and active_count > 0 and locked_count >= active_count and all_locked_affordable and gold >= 100:
+				for _unode in locked_nodes:
+					if is_instance_valid(_unode) and bool(_unode.locked):
+						_trigger_shop_lock(_unode, false)
 			break
 		elif oid == "reroll":
 			rerolls += 1

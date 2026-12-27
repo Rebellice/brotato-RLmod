@@ -201,11 +201,11 @@ switch ($choice) {
         $stageCommands += ,$trainArgs
     }
     default {
-        $workers = 6; $timeScale = 6.0; $danger = 6; $rounds = 25; $runsPerRound = 16; $dynaSimRuns = 200
+        $workers = 6; $timeScale = 6.0; $danger = 6; $rounds = 25; $runsPerRound = 32; $dynaSimRuns = 200
         $tempStart = '0.10'; $epsStart = '0.10'
         switch ($choice) {
             '2' {
-                $workers = 6; $timeScale = 6.0; $danger = 6; $rounds = 25; $runsPerRound = 16; $dynaSimRuns = 200
+                $workers = 6; $timeScale = 6.0; $danger = 6; $rounds = 25; $runsPerRound = 32; $dynaSimRuns = 200
             }
             '3' {
                 $workers = 4; $timeScale = 6.0; $danger = 6; $rounds = 10; $runsPerRound = 12; $dynaSimRuns = 200
@@ -256,8 +256,9 @@ switch ($choice) {
             '--ensemble-size', '5',
             '--dropout', '0.25',
             '--weight-decay', '0.02',
-            '--patience', '6',
+            '--patience', '3',
             '--lr', '2e-4',
+            '--warmstart-lr-scale', '0.10',
             '--batch-size', '256',
             '--ucb-beta', '0.15',
             '--policy-device', 'cpu',

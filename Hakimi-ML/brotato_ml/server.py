@@ -192,17 +192,25 @@ class HakimiMLServer:
         self._client_tasks: set[asyncio.Task[Any]] = set()
         self._conn_activity: dict[int, float] = {}
         self._run_activity: dict[str, float] = {}
+        self.worker_activity: dict[int, float] = {}
 
     @property
     def active_connections(self) -> int:
         return len(self._writers)
 
-    def _touch_activity(self, conn_id: int | None = None, run_id: str | None = None) -> None:
+    def _touch_activity(
+        self,
+        conn_id: int | None = None,
+        run_id: str | None = None,
+        worker_id: int | None = None,
+    ) -> None:
         now = time.time()
         if conn_id is not None:
             self._conn_activity[conn_id] = now
         if run_id:
             self._run_activity[run_id] = now
+        if worker_id is not None and worker_id >= 0:
+            self.worker_activity[int(worker_id)] = now
         self.last_activity_ts = now
 
     # ------------------------------------------------------------------
@@ -387,7 +395,11 @@ class HakimiMLServer:
                 line = line.strip()
                 if not line:
                     continue
-                self._touch_activity(conn_id=conn_id, run_id=conn_state.get("run_id"))
+                self._touch_activity(
+                    conn_id=conn_id,
+                    run_id=conn_state.get("run_id"),
+                    worker_id=conn_state.get("worker_id"),
+                )
                 try:
                     msg = json.loads(line.decode("utf-8"))
                 except (json.JSONDecodeError, UnicodeDecodeError) as exc:
@@ -414,6 +426,9 @@ class HakimiMLServer:
         finally:
             self._writers.discard(writer)
             self._conn_activity.pop(conn_id, None)
+            wid_close = conn_state.get("worker_id")
+            if isinstance(wid_close, int) and wid_close >= 0:
+                self.worker_activity.pop(wid_close, None)
             if self._draining and conn_state.get("run_id"):
                 rid = str(conn_state["run_id"])
                 if rid in self._drain_run_ids:
@@ -440,9 +455,21 @@ class HakimiMLServer:
             conn_state["run_id"] = str(raw_run_id)
         state_run_id = conn_state.get("run_id")
         run_id = str(state_run_id) if state_run_id else "unknown"
-        self._touch_activity(run_id=run_id if state_run_id else None)
+        self._touch_activity(
+            run_id=run_id if state_run_id else None,
+            worker_id=conn_state.get("worker_id"),
+        )
 
         if msg_type == "hello":
+            raw_wid = msg.get("worker_id")
+            if raw_wid is not None:
+                try:
+                    wid_int = int(raw_wid)
+                except (TypeError, ValueError):
+                    wid_int = -1
+                if wid_int >= 0:
+                    conn_state["worker_id"] = wid_int
+                    self._touch_activity(worker_id=wid_int)
             return self._handle_hello(msg)
         if msg_type == "run_start":
             return self._handle_run_start(msg, conn_state)

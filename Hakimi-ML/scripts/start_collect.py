@@ -198,6 +198,7 @@ def _launch_brotato_exe(
             cmd.extend(["--resolution", "320x180", "--position", f"{pos_x},{pos_y}"])
     if headless_render:
         cmd.append("--ml-headless=1")
+    cmd.append(f"--ml-worker-id={int(worker_index)}")
     if not with_audio:
         cmd.extend(["--audio-driver", "Dummy"])
     if mods_path:
@@ -278,8 +279,15 @@ async def _watchdog_loop(
     restart_workers=None,
 ) -> None:
     interval = min(5.0, max(0.5, (watchdog_sec / 2.0) if watchdog_sec > 0.0 else 0.5))
+    per_worker_limit = max(float(watchdog_sec), 120.0) if watchdog_sec > 0.0 else 0.0
+    worker_spawn_ts: dict[int, float] = {}
+    if workers_procs is not None:
+        now0 = time.time()
+        for idx in range(len(workers_procs)):
+            worker_spawn_ts[idx] = now0
     while True:
         await asyncio.sleep(interval)
+        now = time.time()
         if workers_procs is not None:
             for idx, proc in enumerate(list(workers_procs)):
                 if proc is not None and proc.poll() is not None:
@@ -291,6 +299,37 @@ async def _watchdog_loop(
                     await asyncio.sleep(1.0)
                     if spawn_worker is not None and idx < len(workers_procs):
                         workers_procs[idx] = spawn_worker(idx)
+                        worker_spawn_ts[idx] = time.time()
+                        if hasattr(server, "worker_activity"):
+                            server.worker_activity.pop(idx, None)
+                    continue
+                if per_worker_limit > 0.0 and spawn_worker is not None and proc is not None:
+                    w_act = getattr(server, "worker_activity", None)
+                    last_w = float(w_act.get(idx, worker_spawn_ts.get(idx, now))) if isinstance(w_act, dict) else now
+                    w_idle = now - last_w
+                    if w_idle > per_worker_limit:
+                        print(
+                            f"[watchdog] worker {idx} (pid={proc.pid}) stalled for {w_idle:.1f}s "
+                            f"(limit {per_worker_limit:.1f}s); terminating & respawning ONLY worker {idx}",
+                            flush=True,
+                        )
+                        try:
+                            proc.terminate()
+                        except Exception:
+                            pass
+                        try:
+                            proc.wait(timeout=3.0)
+                        except Exception:
+                            if proc.poll() is None:
+                                try:
+                                    proc.kill()
+                                except Exception:
+                                    pass
+                        if idx < len(workers_procs):
+                            workers_procs[idx] = spawn_worker(idx)
+                            worker_spawn_ts[idx] = time.time()
+                            if isinstance(w_act, dict):
+                                w_act.pop(idx, None)
         if watchdog_sec <= 0.0:
             continue
         last = float(getattr(server, "last_activity_ts", time.time()))
@@ -303,6 +342,12 @@ async def _watchdog_loop(
             )
             if restart_workers is not None:
                 restart_workers()
+                if workers_procs is not None:
+                    now_r = time.time()
+                    for idx in range(len(workers_procs)):
+                        worker_spawn_ts[idx] = now_r
+                    if hasattr(server, "worker_activity"):
+                        server.worker_activity.clear()
             else:
                 _kill_brotato()
                 _launch_brotato_via_steam()
