@@ -213,10 +213,13 @@ def _launch_brotato_exe(
     worker_appdata: Path | None = None,
     normal_prio: bool = False,
     pin_cores: bool = False,
+    show_windows: bool = False,
 ) -> subprocess.Popen:
     exe_path = Path(exe).resolve()
     cmd = [str(exe_path)]
-    if not no_windowed:
+    if headless_render and not show_windows:
+        cmd.append("--no-window")
+    elif not no_windowed:
         cmd.append("--windowed")
         if headless_render:
             pos_x = 10 + (int(worker_index) % 4) * 330
@@ -480,7 +483,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--fast-headless",
         dest="headless_render",
         action="store_true",
-        help="Strip wave rendering (320x180 + fixed-fps 60 + GLES2 + disable-render-loop) for max throughput",
+        help="Strip wave rendering (--no-window + fixed-fps 60 + GLES2 + disable-render-loop) for max throughput",
+    )
+    parser.add_argument(
+        "--show-windows",
+        dest="show_windows",
+        action="store_true",
+        help="Show small 320x180 worker windows instead of --no-window when headless",
     )
     parser.add_argument(
         "--normal-prio",
@@ -641,6 +650,7 @@ def main(argv: list[str] | None = None) -> None:
                     worker_appdata=w_appdata,
                     normal_prio=bool(args.normal_prio),
                     pin_cores=bool(headless_render and not args.no_pin_cores and num_workers >= 2),
+                    show_windows=bool(args.show_windows),
                 )
 
             def restart_workers():
