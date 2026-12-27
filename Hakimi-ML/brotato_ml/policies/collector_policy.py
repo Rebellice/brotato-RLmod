@@ -31,6 +31,22 @@ AVOID_HEXTECH_IDS: frozenset[str] = frozenset({
     "gold_quick_thinking",
 })
 
+# Sticky Fingers grants the OTHER 2 augments on the table, so picking it while
+# any avoided augment is offered would smuggle the avoided augment in.
+STICKY_FINGERS_ID = "gold_quick_hands"
+
+
+def effective_avoid_hextech_ids(
+    offers: Sequence[Mapping[str, Any]],
+    base_avoid: frozenset[str] = AVOID_HEXTECH_IDS,
+) -> frozenset[str]:
+    """Return avoided IDs for this offer table, including Sticky Fingers if paired with one."""
+    for item in offers:
+        aug_id = str(item.get("id", "") or "")
+        if aug_id in base_avoid:
+            return base_avoid | frozenset({STICKY_FINGERS_ID})
+    return base_avoid
+
 DEFAULT_TARGET_CHARS: tuple[str, ...] = (
     "character_well_rounded",
     "character_brawler",
@@ -692,8 +708,9 @@ class CollectorPolicy:
 
         pickable = [item for item in parsed if item["can_pick"]]
         rerollable = [item for item in parsed if item["can_reroll"]]
+        avoid_ids = effective_avoid_hextech_ids(parsed)
         safe_pickable = [
-            item for item in pickable if item["id"] not in AVOID_HEXTECH_IDS
+            item for item in pickable if item["id"] not in avoid_ids
         ]
         candidate_pool = safe_pickable if safe_pickable else pickable
 
@@ -708,13 +725,18 @@ class CollectorPolicy:
             if not rerollable:
                 return None
             blocked = [item for item in rerollable if not item["can_pick"]]
+            direct_avoid = [
+                item for item in rerollable if item["id"] in AVOID_HEXTECH_IDS
+            ]
             priority = [
                 item
                 for item in rerollable
-                if (not item["can_pick"]) or item["id"] in AVOID_HEXTECH_IDS
+                if (not item["can_pick"]) or item["id"] in avoid_ids
             ]
             if prefer_blocked and blocked:
                 candidates = blocked
+            elif direct_avoid:
+                candidates = direct_avoid
             elif priority:
                 candidates = priority
             else:
@@ -751,9 +773,12 @@ class CollectorPolicy:
                 "score": float(best_pick["score"] if best_pick is not None else weakest_blocked["score"]),
             }
 
-        # All-avoided hand: try to escape it immediately.
-        avoid_rerollable = [
+        # All-avoided hand: try to escape it immediately (reroll direct bans first).
+        direct_avoid_rerollable = [
             item for item in rerollable if item["id"] in AVOID_HEXTECH_IDS
+        ]
+        avoid_rerollable = direct_avoid_rerollable or [
+            item for item in rerollable if item["id"] in avoid_ids
         ]
         if not safe_pickable and avoid_rerollable:
             weakest_avoid = min(avoid_rerollable, key=lambda item: item["score"])
@@ -1132,6 +1157,8 @@ class CollectorPolicy:
 
 __all__ = [
     "AVOID_HEXTECH_IDS",
+    "STICKY_FINGERS_ID",
+    "effective_avoid_hextech_ids",
     "CHAR_WEAPON_PREFS",
     "CollectorPolicy",
     "DEFAULT_TARGET_CHARS",

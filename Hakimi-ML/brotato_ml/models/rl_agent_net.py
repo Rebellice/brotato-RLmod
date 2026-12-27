@@ -19,7 +19,7 @@ from ..features import (
 )
 
 
-META_FEAT_DIM = 6
+META_FEAT_DIM = 9
 LOCK_FEAT_DIM = 6
 
 

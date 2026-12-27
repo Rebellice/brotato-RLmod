@@ -439,7 +439,12 @@ def _evaluate(
     }
 
 
-def _arch_matches(saved_kwargs: Mapping[str, Any] | None, target_kwargs: Mapping[str, Any]) -> bool:
+def _arch_matches(
+    saved_kwargs: Mapping[str, Any] | None,
+    target_kwargs: Mapping[str, Any],
+    *,
+    allow_meta_expand: bool = False,
+) -> bool:
     if not isinstance(saved_kwargs, Mapping):
         return False
     for key in ("num_augments", "feat_dim", "d_model", "n_layers", "n_heads"):
@@ -451,6 +456,9 @@ def _arch_matches(saved_kwargs: Mapping[str, Any] | None, target_kwargs: Mapping
     saved_meta_dim = int(saved_kwargs.get("meta_feat_dim", 8))
     target_meta_dim = int(target_kwargs.get("meta_feat_dim", META_FEAT_DIM))
     if saved_meta_dim != target_meta_dim:
+        # Allow lossless upward migration from 6D (zero-advisor) to 9D (with upgrade offer/cost stats).
+        if allow_meta_expand and saved_meta_dim == 6 and target_meta_dim > saved_meta_dim:
+            return True
         return False
     return True
 
@@ -464,7 +472,9 @@ def _load_init_state(
     if not isinstance(init_ckpt, Mapping):
         return False
     saved_kwargs = init_ckpt.get("model_kwargs")
-    if isinstance(saved_kwargs, Mapping) and not _arch_matches(saved_kwargs, model_kwargs):
+    if isinstance(saved_kwargs, Mapping) and not _arch_matches(
+        saved_kwargs, model_kwargs, allow_meta_expand=True
+    ):
         print(
             f"[train_rl] init_checkpoint arch mismatch "
             f"(ckpt d={saved_kwargs.get('d_model')}/L={saved_kwargs.get('n_layers')}/H={saved_kwargs.get('n_heads')}/M={saved_kwargs.get('meta_feat_dim', 8)} "
@@ -484,7 +494,25 @@ def _load_init_state(
     if not isinstance(state_dict, Mapping):
         return False
     try:
-        model.load_state_dict(state_dict, strict=False)
+        sd = dict(state_dict)
+        if "meta_mlp.0.weight" in sd and hasattr(model, "meta_mlp"):
+            src_w = sd["meta_mlp.0.weight"]
+            dst_w = model.meta_mlp[0].weight
+            if (
+                isinstance(src_w, torch.Tensor)
+                and src_w.ndim == 2
+                and src_w.shape[0] == dst_w.shape[0]
+                and src_w.shape[1] < dst_w.shape[1]
+            ):
+                padded = torch.zeros_like(dst_w.data, dtype=src_w.dtype, device=src_w.device)
+                padded[:, : src_w.shape[1]].copy_(src_w)
+                sd["meta_mlp.0.weight"] = padded
+                print(
+                    f"[train_rl] member {member_idx + 1} zero-padded meta_mlp.0.weight "
+                    f"{tuple(src_w.shape)} -> {tuple(padded.shape)} (lossless warm-start)",
+                    flush=True,
+                )
+        model.load_state_dict(sd, strict=False)
         return True
     except Exception as exc:
         print(f"[train_rl] failed to warm-start member {member_idx + 1} ({exc}); training fresh", flush=True)

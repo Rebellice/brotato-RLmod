@@ -205,9 +205,9 @@ class TestDynaSim(unittest.TestCase):
             self.assertTrue(math.isfinite(float(summary["best_val_loss"])))
 
             # Verify legacy 8D checkpoint triggers fresh 6D training cleanly.
-            self.assertEqual(summary["meta_feat_dim"], 6)
+            self.assertEqual(summary["meta_feat_dim"], 9)
             ckpt = torch.load(out_dir / "rl_agent_best.pt", map_location="cpu", weights_only=False)
-            self.assertEqual(ckpt["model_kwargs"]["meta_feat_dim"], 6)
+            self.assertEqual(ckpt["model_kwargs"]["meta_feat_dim"], 9)
             legacy_ckpt = dict(ckpt)
             legacy_kw = dict(ckpt["model_kwargs"])
             legacy_kw.pop("meta_feat_dim", None)

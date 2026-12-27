@@ -660,7 +660,7 @@ class TestRLDataset(unittest.TestCase):
         with_cands = [s for s in samples if len(s["cand_states"]) >= 2]
         self.assertGreater(len(with_cands), 0)
         for sample in samples[:10]:
-            self.assertEqual(sample["meta_feats"].shape, (6,))
+            self.assertEqual(sample["meta_feats"].shape, (9,))
             self.assertTrue(np.all(np.isfinite(sample["meta_feats"])))
             self.assertIsInstance(sample["action_type"], int)
             self.assertIsInstance(sample["done"], bool)
@@ -673,7 +673,7 @@ class TestRLDataset(unittest.TestCase):
             {"reroll_price": 0, "rerolls_left": 4, "rerolls_used": 2, "offers": [{"advisor_score": -999.0}]},
             {"gold": 100, "wave": 10},
         )
-        self.assertEqual(meta.shape, (6,))
+        self.assertEqual(meta.shape, (9,))
         self.assertTrue(np.all(np.isfinite(meta)))
         np.testing.assert_allclose(meta, meta_no_adv, atol=1e-7)
         self.assertAlmostEqual(float(meta[0]), 0.5, places=5)
@@ -1570,7 +1570,14 @@ class TestAsyncPipelineAndEnsemble(unittest.TestCase):
                     "ensemble_size": 3,
                     "model_state_dict": nets[0].state_dict(),
                     "ensemble_state_dicts": [n.state_dict() for n in nets],
-                    "model_kwargs": {"num_augments": catalog.num_augments, "feat_dim": catalog.feat_dim, "d_model": 64, "n_layers": 2, "n_heads": 4},
+                    "model_kwargs": {
+                        "num_augments": catalog.num_augments,
+                        "feat_dim": catalog.feat_dim,
+                        "d_model": 64,
+                        "n_layers": 2,
+                        "n_heads": 4,
+                        "meta_feat_dim": META_FEAT_DIM,
+                    },
                     "val_loss": 1.11,
                 },
                 v2_path,
@@ -1616,6 +1623,7 @@ class TestAsyncPipelineAndEnsemble(unittest.TestCase):
             out_dir.mkdir(parents=True, exist_ok=True)
 
             # Seed initial v2 checkpoint so actors start immediately.
+            from brotato_ml.models.rl_agent_net import META_FEAT_DIM
             init_ckpt = out_dir / "rl_agent_best.pt"
             nets = [BuildRLNet(catalog.num_augments, feat_dim=catalog.feat_dim, d_model=64, n_layers=2) for _ in range(2)]
             torch.save(
@@ -1624,7 +1632,14 @@ class TestAsyncPipelineAndEnsemble(unittest.TestCase):
                     "ensemble_size": 2,
                     "model_state_dict": nets[0].state_dict(),
                     "ensemble_state_dicts": [n.state_dict() for n in nets],
-                    "model_kwargs": {"num_augments": catalog.num_augments, "feat_dim": catalog.feat_dim, "d_model": 64, "n_layers": 2, "n_heads": 4},
+                    "model_kwargs": {
+                        "num_augments": catalog.num_augments,
+                        "feat_dim": catalog.feat_dim,
+                        "d_model": 64,
+                        "n_layers": 2,
+                        "n_heads": 4,
+                        "meta_feat_dim": META_FEAT_DIM,
+                    },
                     "val_loss": 1.5,
                 },
                 init_ckpt,
@@ -1820,6 +1835,133 @@ class TestAsyncPipelineAndEnsemble(unittest.TestCase):
             s2 = train_rl.run_training(train_rl.build_arg_parser().parse_args(warm_args))
             self.assertAlmostEqual(s2["effective_lr"], 2e-4 * 0.35, places=8)
             self.assertTrue(math.isfinite(float(s2["best_val_loss"])))
+
+    def test_7_upgrade_meta_9d_sticky_fingers_ban_and_snapshots(self):
+        from brotato_ml.policies.collector_policy import (
+            AVOID_HEXTECH_IDS,
+            STICKY_FINGERS_ID,
+            effective_avoid_hextech_ids,
+        )
+        from brotato_ml.rl_dataset import load_rl_transitions
+        from scripts import rl_loop
+
+        catalog = _STATE["catalog"]
+        # 1) 9D meta_feats: upgrade offer tier summary + cost ratio + rerolls_used reconstruction.
+        with tempfile.TemporaryDirectory() as tmp:
+            ep = Path(tmp) / "up.jsonl"
+            bs = make_state(catalog, "character_brawler", wave=2, gold=50)
+            recs = [
+                {"event": "run_start", "run_id": "up-1", "character_id": "character_brawler", "danger": 6},
+                {"event": "decide_upgrade", "run_id": "up-1", "build_state": bs, "action": "reroll", "index": -1,
+                 "request": {"type": "decide_upgrade", "reroll_price": 5, "can_reroll": True,
+                             "offers": [{"index": 0, "tier": 0, "advisor_score": 1.0, "effects": [["stat_armor", 1]]},
+                                        {"index": 1, "tier": 1, "advisor_score": 9.0, "effects": [["stat_max_hp", 3]]}]}},
+                {"event": "decide_upgrade", "run_id": "up-1", "build_state": {**bs, "gold": 45}, "action": "reroll", "index": -1,
+                 "request": {"type": "decide_upgrade", "reroll_price": 10, "can_reroll": True,
+                             "offers": [{"index": 0, "tier": 0, "advisor_score": -9.0, "effects": [["stat_armor", 1]]},
+                                        {"index": 1, "tier": 0, "advisor_score": 0.0, "effects": [["stat_speed", 3]]}]}},
+                {"event": "decide_upgrade", "run_id": "up-1", "build_state": {**bs, "gold": 35}, "action": "pick", "index": 0,
+                 "request": {"type": "decide_upgrade", "reroll_price": 15, "can_reroll": True,
+                             "offers": [{"index": 0, "tier": 3, "advisor_score": 5.0, "effects": [["stat_melee_damage", 4]]},
+                                        {"index": 1, "tier": 1, "advisor_score": 1.0, "effects": [["stat_armor", 1]]}]}},
+                {"event": "wave_end", "run_id": "up-1", "wave": 2, "survived": True, "build_state": bs},
+                {"event": "run_end", "run_id": "up-1", "wave": 2, "final_wave": 2, "won": False, "danger": 6},
+            ]
+            ep.write_text("\n".join(json.dumps(r) for r in recs) + "\n", encoding="utf-8")
+            samples, _stats = load_rl_transitions([tmp], catalog, target_danger=6)
+            self.assertEqual(len(samples), 3)
+            # Reconstructed rerolls_used: 0, 1, 2
+            self.assertAlmostEqual(float(samples[0]["meta_feats"][2]), 0.0 / 15.0, places=5)
+            self.assertAlmostEqual(float(samples[1]["meta_feats"][2]), 1.0 / 15.0, places=5)
+            self.assertAlmostEqual(float(samples[2]["meta_feats"][2]), 2.0 / 15.0, places=5)
+            # Cost ratio = price / gold
+            self.assertAlmostEqual(float(samples[0]["meta_feats"][6]), 5.0 / 50.0, places=5)
+            self.assertAlmostEqual(float(samples[1]["meta_feats"][6]), 10.0 / 45.0, places=5)
+            # Upgrade tier summaries (max/3, mean/3)
+            self.assertAlmostEqual(float(samples[0]["meta_feats"][7]), 1.0 / 3.0, places=5)
+            self.assertAlmostEqual(float(samples[0]["meta_feats"][8]), 0.5 / 3.0, places=5)
+            self.assertAlmostEqual(float(samples[2]["meta_feats"][7]), 3.0 / 3.0, places=5)
+            self.assertAlmostEqual(float(samples[2]["meta_feats"][8]), 2.0 / 3.0, places=5)
+
+        # 2) Lossless 6D -> 9D warm-start zero-padding in train_rl.
+        old_model = BuildRLNet(catalog.num_augments, feat_dim=catalog.feat_dim, d_model=32, n_layers=1, n_heads=4, meta_feat_dim=6)
+        new_model = BuildRLNet(catalog.num_augments, feat_dim=catalog.feat_dim, d_model=32, n_layers=1, n_heads=4, meta_feat_dim=9)
+        old_kwargs = {"num_augments": catalog.num_augments, "feat_dim": catalog.feat_dim, "d_model": 32, "n_layers": 1, "n_heads": 4, "meta_feat_dim": 6}
+        new_kwargs = {**old_kwargs, "meta_feat_dim": 9}
+        self.assertFalse(train_rl._arch_matches(old_kwargs, new_kwargs))
+        self.assertTrue(train_rl._arch_matches(old_kwargs, new_kwargs, allow_meta_expand=True))
+        ok = train_rl._load_init_state({"model_kwargs": old_kwargs, "model_state_dict": old_model.state_dict()}, new_model, new_kwargs, 0)
+        self.assertTrue(ok)
+        torch.testing.assert_close(new_model.meta_mlp[0].weight[:, :38], old_model.meta_mlp[0].weight)
+        torch.testing.assert_close(new_model.meta_mlp[0].weight[:, 38:], torch.zeros(32, 3))
+
+        # 3) Sticky Fingers linked ban when paired with a hard-banned augment.
+        safe_table = [{"id": STICKY_FINGERS_ID}, {"id": "gold_cut_down"}, {"id": "gold_omnistone"}]
+        banned_table = [{"id": STICKY_FINGERS_ID}, {"id": "gold_quick_thinking"}, {"id": "gold_five_bone_harvest"}]
+        self.assertNotIn(STICKY_FINGERS_ID, effective_avoid_hextech_ids(safe_table))
+        eff = effective_avoid_hextech_ids(banned_table)
+        self.assertIn(STICKY_FINGERS_ID, eff)
+        self.assertTrue(AVOID_HEXTECH_IDS.issubset(eff))
+
+        # rl_policy must reroll a direct banned card instead of picking Sticky Fingers.
+        import threading
+        bs_hex = make_state(catalog, "character_mage", wave=1, gold=30)
+        policy = PureRLPolicy.__new__(PureRLPolicy)
+        policy.catalog = catalog
+        policy.device = torch.device("cpu")
+        policy.temperature = 0.0
+        policy.epsilon = 0.0
+        policy.wean_alpha = 0.0
+        policy.ucb_beta = 0.0
+        policy.target_chars = ["character_mage"]
+        policy.target_danger = 6
+        policy.rng = random.Random(0)
+        policy._model_lock = threading.RLock()
+        policy.models = [new_model]
+        policy.model = new_model
+        policy.ensemble_size = 1
+        fake_outs = {
+            "state_h": torch.zeros(20, 32),
+            "q_min": torch.tensor([0.0, 5.0, 0.1, 0.2] + [0.0] * 16),
+        }
+        hex_req = {
+            "type": "decide_hextech",
+            "build_state": bs_hex,
+            "tier": "gold",
+            "rerolls_left": 2,
+            "offers": [
+                {"index": 0, "id": STICKY_FINGERS_ID, "tier": "gold", "can_pick": True, "can_reroll": True},
+                {"index": 1, "id": "gold_quick_thinking", "tier": "gold", "can_pick": True, "can_reroll": True},
+                {"index": 2, "id": "gold_five_bone_harvest", "tier": "gold", "can_pick": True, "can_reroll": True},
+            ],
+        }
+        with mock.patch.object(policy, "_forward_states", return_value=fake_outs):
+            r_single = policy.decide_hextech(hex_req)
+        fake_batch_outs = {
+            "state_h": torch.zeros(40, 32),
+            "q_min": torch.tensor(([0.0, 5.0, 0.1, 0.2] + [0.0] * 16) * 2),
+        }
+        with mock.patch.object(policy, "_forward_states", return_value=fake_batch_outs):
+            r_batch = policy.decide_hextech_batch([hex_req, hex_req])[0]
+        self.assertEqual(r_single["action"], "reroll")
+        self.assertIn(r_single["index"], (1, 2))
+        self.assertEqual(r_batch["action"], "reroll")
+        self.assertIn(r_batch["index"], (1, 2))
+
+        # 4) Snapshot retention & pruning.
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            src = out_dir / "rl_agent_best.pt"
+            src.write_bytes(b"ckpt")
+            for r in range(5):
+                rl_loop._save_round_snapshot(src, out_dir, "20261227_test", r, keep_snapshots=3)
+            snaps = sorted((out_dir / "snapshots").glob("rl_agent_*.pt"))
+            self.assertEqual(len(snaps), 3)
+            self.assertEqual([p.name for p in snaps], [
+                "rl_agent_20261227_test_r002.pt",
+                "rl_agent_20261227_test_r003.pt",
+                "rl_agent_20261227_test_r004.pt",
+            ])
 
 
 if __name__ == "__main__":

@@ -7,6 +7,19 @@ const HARD_BAN_IDS = {
 	"prismatic_skilled_sniper": true,
 	"gold_five_bone_harvest": true,
 }
+
+# Sticky Fingers grants the OTHER 2 augments on the table, so picking it while
+# any hard-banned augment is offered would smuggle the banned augment in.
+const STICKY_FINGERS_ID = "gold_quick_hands"
+
+
+func _effective_hard_ban_ids(offers: Array) -> Dictionary:
+	var banned = HARD_BAN_IDS.duplicate()
+	for o in offers:
+		if HARD_BAN_IDS.has(str(o.get("id", ""))):
+			banned[STICKY_FINGERS_ID] = true
+			break
+	return banned
 # Hakimi-ML Hextech driver.
 # Polls on a wall-clock cadence (0.15s), asks the Python policy for
 # HextechSelection picks/rerolls, and resolves secondary HextechChoiceWindow
@@ -350,6 +363,8 @@ func _handle_selection(node, bridge, now: int) -> bool:
 					_pause_after_action(now, bridge)
 					return true
 
+	var effective_ban = _effective_hard_ban_ids(offers)
+
 	if action != "pick":
 		# Offline / timeout / unknown: pick highest-tier non-blocked card.
 		var best_card = null
@@ -359,12 +374,26 @@ func _handle_selection(node, bridge, now: int) -> bool:
 			if not bool(o.get("can_pick", false)):
 				continue
 			var rank = _tier_rank(str(o.get("tier", "silver")))
-			if HARD_BAN_IDS.has(str(o.get("id", ""))):
+			if effective_ban.has(str(o.get("id", ""))):
 				rank -= 100
 			if rank > best_rank:
 				best_rank = rank
 				best_card = cards_by_index.get(i, null)
 		if best_card != null and is_instance_valid(best_card):
+			if effective_ban.has(_augment_id(best_card.augment)) and rerolls_left > 0 and node.has_method("_on_card_single_reroll"):
+				# All pickable cards are banned/linked-banned: reroll a direct hard-ban first.
+				var rr_card = best_card
+				for i2 in range(offers.size()):
+					if HARD_BAN_IDS.has(str(offers[i2].get("id", ""))) and bool(offers[i2].get("can_reroll", false)):
+						var cand_rr = cards_by_index.get(i2, null)
+						if cand_rr != null and is_instance_valid(cand_rr):
+							rr_card = cand_rr
+							break
+				print("BOTLOG ML hextech_action=reroll_fallback_ban id=%s rerolls=%d" % [
+					_augment_id(rr_card.augment), rerolls_left])
+				node._on_card_single_reroll(rr_card)
+				_pause_after_action(now, bridge)
+				return true
 			if ("augment" in best_card) and best_card.augment != null and node.has_method("_on_card_selected"):
 				node._on_card_selected(best_card.augment)
 				_pause_after_action(now, bridge)
@@ -372,17 +401,25 @@ func _handle_selection(node, bridge, now: int) -> bool:
 		return false
 
 	var pick_card = cards_by_index.get(target_idx, null)
-	if pick_card != null and is_instance_valid(pick_card) and HARD_BAN_IDS.has(_augment_id(pick_card.augment)):
-		# Defense-in-depth: never pick a hard-banned augment if any safe pickable card or reroll exists.
+	if pick_card != null and is_instance_valid(pick_card) and effective_ban.has(_augment_id(pick_card.augment)):
+		# Defense-in-depth: never pick a hard-banned or Sticky-Fingers-smuggled augment
+		# if any safe pickable card or reroll exists.
 		var has_safe_alt = false
 		for _so in offers:
-			if bool(_so.get("can_pick", false)) and not HARD_BAN_IDS.has(str(_so.get("id", ""))):
+			if bool(_so.get("can_pick", false)) and not effective_ban.has(str(_so.get("id", ""))):
 				has_safe_alt = true
 				break
 		if (not has_safe_alt) and rerolls_left > 0 and node.has_method("_on_card_single_reroll"):
+			var rr_ban_card = pick_card
+			for _bi in range(offers.size()):
+				if HARD_BAN_IDS.has(str(offers[_bi].get("id", ""))) and bool(offers[_bi].get("can_reroll", false)):
+					var _cand_b = cards_by_index.get(_bi, null)
+					if _cand_b != null and is_instance_valid(_cand_b):
+						rr_ban_card = _cand_b
+						break
 			print("BOTLOG ML hextech_action=reroll_hard_ban idx=%d id=%s rerolls=%d" % [
-				target_idx, _augment_id(pick_card.augment), rerolls_left])
-			node._on_card_single_reroll(pick_card)
+				target_idx, _augment_id(rr_ban_card.augment), rerolls_left])
+			node._on_card_single_reroll(rr_ban_card)
 			_pause_after_action(now, bridge)
 			return true
 		if has_safe_alt:
@@ -395,7 +432,7 @@ func _handle_selection(node, bridge, now: int) -> bool:
 			if not bool(o2.get("can_pick", false)):
 				continue
 			var rank2 = _tier_rank(str(o2.get("tier", "silver")))
-			if HARD_BAN_IDS.has(str(o2.get("id", ""))):
+			if effective_ban.has(str(o2.get("id", ""))):
 				rank2 -= 100
 			if rank2 > best_rank2:
 				best_rank2 = rank2

@@ -364,8 +364,38 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--normal-prio", dest="normal_prio", action="store_true")
     parser.add_argument("--no-pin-cores", dest="no_pin_cores", action="store_true")
     parser.add_argument("--watchdog-sec", dest="watchdog_sec", type=float, default=0.0)
+    parser.add_argument("--keep-snapshots", dest="keep_snapshots", type=int, default=40)
     parser.add_argument("--launch-steam", dest="launch_steam", action="store_true")
     return parser
+
+
+def _save_round_snapshot(
+    ckpt_path: Path,
+    out_dir: Path,
+    session_tag: str,
+    round_idx: int,
+    keep_snapshots: int = 40,
+) -> Path | None:
+    """Save an immutable per-round checkpoint snapshot and prune oldest past keep_snapshots."""
+    if keep_snapshots <= 0 or not ckpt_path.exists():
+        return None
+    snap_dir = out_dir / "snapshots"
+    snap_dir.mkdir(parents=True, exist_ok=True)
+    snap_path = snap_dir / f"rl_agent_{session_tag}_r{int(round_idx):03d}.pt"
+    tmp_path = snap_dir / f".{snap_path.name}.{os.getpid()}.tmp"
+    shutil.copy2(ckpt_path, tmp_path)
+    os.replace(tmp_path, snap_path)
+    snaps = sorted(
+        snap_dir.glob("rl_agent_*.pt"),
+        key=lambda p: (p.stat().st_mtime, p.name),
+    )
+    excess = len(snaps) - int(keep_snapshots)
+    for old in snaps[: max(0, excess)]:
+        try:
+            old.unlink()
+        except OSError:
+            pass
+    return snap_path
 
 
 def _atomic_write_json(path: Path, data: Any) -> None:
@@ -519,6 +549,10 @@ def _ckpt_arch_mismatch(ckpt_path: Path, args: argparse.Namespace) -> bool:
             return True
         if int(kw.get("n_heads", -1)) != max(1, int(getattr(args, "n_heads", 4))):
             return True
+        from brotato_ml.models.rl_agent_net import META_FEAT_DIM
+
+        if int(kw.get("meta_feat_dim", 8)) != int(META_FEAT_DIM):
+            return True
         ens_list = ckpt.get("ensemble_state_dicts")
         cur_ens = len(ens_list) if isinstance(ens_list, list) else 1
         if cur_ens != max(1, int(getattr(args, "ensemble_size", 1))):
@@ -559,6 +593,8 @@ async def _run_async_pipeline(
     best_ckpt = out_dir / "rl_agent_best.pt"
     latest_ckpt = out_dir / "rl_agent_latest.pt"
     summary_path = out_dir / "rl_train_summary.json"
+    session_tag = time.strftime("%Y%m%d_%H%M%S")
+    keep_snapshots = int(getattr(args, "keep_snapshots", 40))
     rounds = max(0, int(args.rounds))
 
     # Defensive fallback if called directly without run_async_loop() when warm-start is actually needed.
@@ -784,6 +820,9 @@ async def _run_async_pipeline(
         history.append(rec)
         _atomic_write_json(history_path, history)
         reload_target = best_ckpt if best_ckpt.exists() else latest_ckpt
+        snap_path = _save_round_snapshot(
+            reload_target, out_dir, session_tag, round_idx, keep_snapshots
+        )
         info = server.hot_reload_policy(
             reload_target,
             temperature=temp,
@@ -791,6 +830,7 @@ async def _run_async_pipeline(
             ucb_beta=ucb,
         )
         runs_during = completed_runs - runs_before
+        snap_note = f" snap={snap_path.name}" if snap_path is not None else ""
         print(
             f"[async_rl] HOT-RELOADED round {round_idx}/{rounds}: "
             f"ensemble={info.get('ensemble_size')} d_model={info.get('d_model')} "
@@ -800,7 +840,7 @@ async def _run_async_pipeline(
             f"rr_g={rec['rr_spend_pct']:.1f}%, buy_g={rec['buy_spend_pct']:.1f}%) "
             f"up_rr={rec['upgrade_rr_pct']:.1f}% all_lk_rr={rec['all_locked_rr']} "
             f"best_ep0={rec['best_ep0']} val_loss={rec['val_loss']:.4f} "
-            f"gpu_sec={dt:.1f}s new_runs_during_gpu={runs_during} total_new_runs={completed_runs}",
+            f"gpu_sec={dt:.1f}s new_runs_during_gpu={runs_during} total_new_runs={completed_runs}{snap_note}",
             flush=True,
         )
         return True
@@ -1021,6 +1061,8 @@ def run_loop(args: argparse.Namespace) -> list[dict[str, Any]]:
 
     # 4) Round 1..K weaned self-play -> replay -> retrain.
     rounds = max(0, int(args.rounds))
+    sync_session_tag = time.strftime("%Y%m%d_%H%M%S")
+    sync_keep_snapshots = int(getattr(args, "keep_snapshots", 40))
     for r in range(1, rounds + 1):
         frac = (r - 1) / max(1, rounds - 1) if rounds > 1 else 0.0
         temp = float(args.temp_start) + (float(args.temp_end) - float(args.temp_start)) * frac
@@ -1059,6 +1101,13 @@ def run_loop(args: argparse.Namespace) -> list[dict[str, Any]]:
             _round_record(r, "pure_rl", summary, temperature=temp, epsilon=eps)
         )
         history_path.write_text(json.dumps(history, indent=2) + "\n", encoding="utf-8")
+        _save_round_snapshot(
+            best_ckpt if best_ckpt.exists() else latest_ckpt,
+            out_dir,
+            sync_session_tag,
+            r,
+            sync_keep_snapshots,
+        )
         print(
             f"[rl_loop] round {r} done: avg_wave={history[-1]['avg_wave']:.2f} "
             f"avg_return={history[-1]['avg_return']:.2f} "

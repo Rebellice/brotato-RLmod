@@ -29,7 +29,7 @@ from .features import (
     encode_build_state,
 )
 
-META_FEAT_DIM = 6
+META_FEAT_DIM = 9
 LOCK_FEAT_DIM = 6
 
 
@@ -95,7 +95,13 @@ def extract_lock_feats(
 def extract_meta_feats(
     req: Mapping[str, Any], state: Mapping[str, Any]
 ) -> np.ndarray:
-    """Return the finite 6D meta-action feature vector (zero advisor_score)."""
+    """Return the finite 9D meta-action feature vector (zero advisor_score).
+
+    dims 0..5: gold, reroll_price, rerolls_used, rerolls_left, wave, is_free_reroll
+    dim  6:    reroll cost ratio = min(2.0, reroll_price / max(gold, 1.0)) when price > 0
+    dims 7..8: upgrade-panel offer tier summary (max_tier / 3, mean_tier / 3) on
+               decide_upgrade; 0.0 on shop/hextech decisions.
+    """
     req = req if isinstance(req, Mapping) else {}
     state = state if isinstance(state, Mapping) else {}
     gold = max(0.0, _finite(state.get("gold", req.get("gold", 0.0)), 0.0))
@@ -105,6 +111,20 @@ def extract_meta_feats(
 
     wave = max(0.0, _finite(state.get("wave", req.get("wave", 0.0)), 0.0))
     is_free_reroll = 1.0 if (reroll_price <= 0.0 or _as_bool(req.get("free_reroll", False))) else 0.0
+    cost_ratio = min(2.0, reroll_price / max(gold, 1.0)) if reroll_price > 0.0 else 0.0
+
+    up_max_tier = 0.0
+    up_mean_tier = 0.0
+    if str(req.get("type", "") or "").strip().lower() == "decide_upgrade":
+        offers_raw = req.get("offers")
+        tiers: list[float] = []
+        if isinstance(offers_raw, list):
+            for raw in offers_raw:
+                if isinstance(raw, Mapping) and _as_bool(raw.get("can_pick", True)):
+                    tiers.append(max(0.0, min(3.0, _finite(raw.get("tier", 0.0), 0.0))))
+        if tiers:
+            up_max_tier = max(tiers) / 3.0
+            up_mean_tier = (sum(tiers) / len(tiers)) / 3.0
 
     vec = np.asarray(
         [
@@ -114,6 +134,9 @@ def extract_meta_feats(
             rerolls_left / 9.0,
             wave / 20.0,
             is_free_reroll,
+            cost_ratio,
+            up_max_tier,
+            up_mean_tier,
         ],
         dtype=np.float32,
     )
@@ -353,8 +376,13 @@ def load_rl_transitions(
             return copy.deepcopy(dict(fallback))
 
         last_shop_buy_sig: tuple[int, float, int] | None = None
+        upgrade_rerolls_used = 0
+        upgrade_reroll_wave: int | None = None
         for pos, rec in enumerate(records):
             event = str(rec.get("event") or rec.get("type") or "").strip().lower()
+            if event != "decide_upgrade":
+                upgrade_rerolls_used = 0
+                upgrade_reroll_wave = None
             if event == "decide_menu":
                 last_shop_buy_sig = None
                 if str(rec.get("kind", "") or "").strip().lower() != "weapon":
@@ -595,6 +623,15 @@ def load_rl_transitions(
                     afterstate = state_before
                     action_type = 2
             elif event == "decide_upgrade":
+                _u_bs = _request_build_state(rec)
+                _u_wave = _as_int(_u_bs.get("wave", 0), 0)
+                if upgrade_reroll_wave is None or _u_wave != upgrade_reroll_wave:
+                    upgrade_reroll_wave = _u_wave
+                    upgrade_rerolls_used = 0
+                meta_req = dict(request)
+                meta_req.setdefault("type", "decide_upgrade")
+                if "rerolls_used" not in meta_req:
+                    meta_req["rerolls_used"] = upgrade_rerolls_used
                 offers_raw = request.get("offers")
                 offers = [
                     (p, raw)
@@ -607,6 +644,7 @@ def load_rl_transitions(
                     if _as_bool(raw.get("can_pick", True))
                 ]
                 if action == "pick" and action_index >= 0:
+                    upgrade_rerolls_used = 0
                     chosen_offer = None
                     for p, raw in offers:
                         if _offer_position(raw, p) == action_index:
@@ -633,9 +671,11 @@ def load_rl_transitions(
                     cands_after = selectable
                     action_type = 0
                 elif action == "reroll":
+                    upgrade_rerolls_used += 1
                     afterstate = state_before
                     action_type = 3
                 else:
+                    upgrade_rerolls_used = 0
                     if pickables:
                         afterstate = apply_effects_to_state(
                             state_before, pickables[0][1].get("effects")

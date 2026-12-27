@@ -25,7 +25,11 @@ from ..features import (
 )
 from ..models.rl_agent_net import BuildRLNet
 from ..rl_dataset import extract_lock_feats, extract_meta_feats
-from .collector_policy import AVOID_HEXTECH_IDS, DEFAULT_TARGET_CHARS
+from .collector_policy import (
+    AVOID_HEXTECH_IDS,
+    DEFAULT_TARGET_CHARS,
+    effective_avoid_hextech_ids,
+)
 
 INT_FEATURE_KEYS = {"char_idx", "hextech_ids"}
 TIER_BONUS_KEYS = ("silver", "gold", "prismatic")
@@ -124,6 +128,7 @@ class PureRLPolicy:
             "n_layers",
             "dim_feedforward",
             "dropout",
+            "meta_feat_dim",
         }
         kwargs = {key: saved_kwargs[key] for key in allowed if key in saved_kwargs}
         if "feat_dim" not in kwargs:
@@ -141,7 +146,13 @@ class PureRLPolicy:
 
         loaded: list[BuildRLNet] = []
         for state_dict in state_dicts:
-            net = BuildRLNet(num_augments=num_augments, **kwargs)
+            net_kwargs = dict(kwargs)
+            if "meta_feat_dim" not in net_kwargs and isinstance(state_dict.get("meta_mlp.0.weight"), torch.Tensor):
+                d_m = int(net_kwargs.get("d_model", 64))
+                inferred = int(state_dict["meta_mlp.0.weight"].shape[1]) - d_m
+                if inferred > 0:
+                    net_kwargs["meta_feat_dim"] = inferred
+            net = BuildRLNet(num_augments=num_augments, **net_kwargs)
             net.load_state_dict(state_dict)
             net.to(self.device)
             net.eval()
@@ -151,6 +162,7 @@ class PureRLPolicy:
             "ensemble_size": len(loaded),
             "d_model": int(loaded[0].d_model),
             "n_layers": int(kwargs.get("n_layers", 1)),
+            "meta_feat_dim": int(loaded[0].meta_feat_dim),
             "val_loss": _finite(checkpoint.get("val_loss", 0.0), 0.0),
             "checkpoint": path_str,
         }
@@ -334,11 +346,18 @@ class PureRLPolicy:
             or len(member_h) != len(models)
         ):
             with torch.no_grad():
-                return self.model.score_meta_action(outputs["state_h"][0:1], meta_feats)
+                mf = meta_feats[..., : int(getattr(self.model, "meta_feat_dim", meta_feats.shape[-1]))]
+                return self.model.score_meta_action(outputs["state_h"][0:1], mf)
         ucb_beta = float(outputs.get("_ucb_beta", self.ucb_beta))
         with torch.no_grad():
             scores = torch.stack(
-                [m.score_meta_action(h[0:1], meta_feats) for m, h in zip(models, member_h)],
+                [
+                    m.score_meta_action(
+                        h[0:1],
+                        meta_feats[..., : int(getattr(m, "meta_feat_dim", meta_feats.shape[-1]))],
+                    )
+                    for m, h in zip(models, member_h)
+                ],
                 dim=0,
             )
             return scores.mean(dim=0) + ucb_beta * scores.std(dim=0, unbiased=False)
@@ -464,8 +483,9 @@ class PureRLPolicy:
 
         pickable = [item for item in parsed if item["can_pick"]]
         rerollable = [item for item in parsed if item["can_reroll"]]
+        avoid_ids = effective_avoid_hextech_ids(parsed)
         safe_pickable = [
-            item for item in pickable if item["id"] not in AVOID_HEXTECH_IDS
+            item for item in pickable if item["id"] not in avoid_ids
         ]
         blocked_rerollable = [
             item for item in rerollable if not item["can_pick"]
@@ -513,9 +533,11 @@ class PureRLPolicy:
 
         # All pickable offers are avoided: escape immediately if rerolls remain.
         if rerolls_left > 0 and not safe_pickable and rerollable:
-            escape = [
-                item for item in rerollable if item["id"] in AVOID_HEXTECH_IDS
-            ] or rerollable
+            escape = (
+                [item for item in rerollable if item["id"] in AVOID_HEXTECH_IDS]
+                or [item for item in rerollable if item["id"] in avoid_ids]
+                or rerollable
+            )
             weakest = min(
                 escape, key=lambda item: score_by_index.get(item["index"], 0.0)
             )
@@ -908,14 +930,18 @@ class PureRLPolicy:
             or len(member_h) != len(models)
         ):
             with torch.no_grad():
+                mf = meta_feats_batch[..., : int(getattr(self.model, "meta_feat_dim", meta_feats_batch.shape[-1]))]
                 return self.model.score_meta_action(
-                    outputs["state_h"].index_select(0, idx_t), meta_feats_batch
+                    outputs["state_h"].index_select(0, idx_t), mf
                 )
         ucb_beta = float(outputs.get("_ucb_beta", self.ucb_beta))
         with torch.no_grad():
             scores = torch.stack(
                 [
-                    m.score_meta_action(h.index_select(0, idx_t), meta_feats_batch)
+                    m.score_meta_action(
+                        h.index_select(0, idx_t),
+                        meta_feats_batch[..., : int(getattr(m, "meta_feat_dim", meta_feats_batch.shape[-1]))],
+                    )
                     for m, h in zip(models, member_h)
                 ],
                 dim=0,
@@ -1108,8 +1134,9 @@ class PureRLPolicy:
                 }
                 pickable = [item for item in parsed if item["can_pick"]]
                 rerollable = [item for item in parsed if item["can_reroll"]]
+                avoid_ids = effective_avoid_hextech_ids(parsed)
                 safe_pickable = [
-                    item for item in pickable if item["id"] not in AVOID_HEXTECH_IDS
+                    item for item in pickable if item["id"] not in avoid_ids
                 ]
                 blocked_rerollable = [
                     item for item in rerollable if not item["can_pick"]
@@ -1130,9 +1157,11 @@ class PureRLPolicy:
                     }
                     continue
                 if rerolls_left > 0 and not safe_pickable and rerollable:
-                    escape = [
-                        item for item in rerollable if item["id"] in AVOID_HEXTECH_IDS
-                    ] or rerollable
+                    escape = (
+                        [item for item in rerollable if item["id"] in AVOID_HEXTECH_IDS]
+                        or [item for item in rerollable if item["id"] in avoid_ids]
+                        or rerollable
+                    )
                     weakest = min(
                         escape, key=lambda item: score_by_index.get(item["index"], 0.0)
                     )

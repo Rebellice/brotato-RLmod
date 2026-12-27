@@ -21,6 +21,7 @@ var _auto_waiting_provider = false   # a decision provider (chat vote) is decidi
 var _auto_waiting_frames = 0
 const PROVIDER_WAIT_CAP_FRAMES = 60 * 90   # 90 s absolute cap on one provider wait
 var _plan_cache = {}   # player_index -> plan (co-op players can be different characters)
+var _ml_upgrade_rerolls_used = {}   # player_index -> consecutive upgrade rerolls on current level-up
 var _focus_outline = null
 
 
@@ -318,9 +319,11 @@ func _auto_pick_loop() -> void:
 					if "_reroll_price" in container:
 						reroll_price = int(container._reroll_price)
 					if can_reroll:
+						var _up_rr_used = int(_ml_upgrade_rerolls_used.get(pi, 0))
 						options.push_back({"id": "reroll", "label": "刷新 (%d)" % reroll_price,
 							"icon": {"game": "brotato", "kind": "upgrade", "id": "reroll"},
 							"meta": {"price": reroll_price, "can_reroll": true,
+								"rerolls_used": _up_rr_used,
 								"advisor_score": 0.0, "kind": "reroll"}})
 					var choice = _ask_provider("levelup", options, pi)
 					if choice is GDScriptFunctionState:
@@ -338,6 +341,7 @@ func _auto_pick_loop() -> void:
 								and is_instance_valid(container._reroll_button) \
 								and container._reroll_button.is_visible_in_tree() \
 								and not container._reroll_button.disabled:
+							_ml_upgrade_rerolls_used[pi] = int(_ml_upgrade_rerolls_used.get(pi, 0)) + 1
 							if container.has_method("_on_RerollButton_pressed"):
 								container._on_RerollButton_pressed()
 							else:
@@ -347,6 +351,7 @@ func _auto_pick_loop() -> void:
 							_auto_busy = false
 							return
 						continue
+					_ml_upgrade_rerolls_used[pi] = 0
 					if choice >= 0 and choice < ups.size():
 						idx = choice
 					if pi < _player_is_choosing.size() and _player_is_choosing[pi] and container._upgrades_container.visible:

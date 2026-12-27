@@ -1005,6 +1005,7 @@ func _decide_upgrade(options: Array, ctx: Dictionary) -> int:
 	var offer_indices: Dictionary = {}
 	var reroll_idx = -1
 	var reroll_price_opt = 0
+	var rerolls_used_opt = 0
 	var meta_reroll_flag = true
 	for i in range(options.size()):
 		var o = options[i]
@@ -1018,6 +1019,8 @@ func _decide_upgrade(options: Array, ctx: Dictionary) -> int:
 			reroll_idx = i
 			if meta.has("price"):
 				reroll_price_opt = int(meta["price"])
+			if meta.has("rerolls_used"):
+				rerolls_used_opt = int(meta["rerolls_used"])
 			if meta.has("can_reroll"):
 				meta_reroll_flag = _truthy(meta["can_reroll"])
 			continue
@@ -1033,6 +1036,7 @@ func _decide_upgrade(options: Array, ctx: Dictionary) -> int:
 		offers.push_back(offer)
 		offer_indices[i] = true
 	var reroll_price = int(ctx.get("reroll_price", reroll_price_opt))
+	var rerolls_used = int(ctx.get("rerolls_used", rerolls_used_opt))
 	var can_reroll = reroll_idx >= 0 and meta_reroll_flag
 	if ctx.has("can_reroll"):
 		can_reroll = _truthy(ctx["can_reroll"]) and can_reroll
@@ -1043,6 +1047,7 @@ func _decide_upgrade(options: Array, ctx: Dictionary) -> int:
 		"player_index": pi,
 		"build_state": build_state,
 		"reroll_price": reroll_price,
+		"rerolls_used": rerolls_used,
 		"can_reroll": can_reroll,
 		"offers": offers
 	}
