@@ -21,6 +21,7 @@ const ACTION_PAUSE_MS = 100
 const FAST_ACTION_PAUSE_MS = 25
 
 var _last_poll_ms: int = 0
+var _last_deep_scan_ms: int = 0
 var _pause_until_ms: int = 0
 var _last_selection_seen_ms: int = 0
 
@@ -43,7 +44,8 @@ func _process(_delta: float) -> void:
 	if now < _pause_until_ms:
 		return
 	var bridge = get_node_or_null("/root/HakimiMLBridge")
-	var poll_ms = FAST_POLL_INTERVAL_MS if _is_headless_render(bridge) else POLL_INTERVAL_MS
+	var in_wave = bridge != null and bridge.has_method("is_in_wave") and _truthy_call(bridge, "is_in_wave")
+	var poll_ms = (250 if in_wave else FAST_POLL_INTERVAL_MS) if _is_headless_render(bridge) else POLL_INTERVAL_MS
 	if now - _last_poll_ms < poll_ms:
 		return
 	_last_poll_ms = now
@@ -51,7 +53,11 @@ func _process(_delta: float) -> void:
 		return
 	if not _is_active():
 		return
-	var selections = _find_selection_nodes()
+	var deep_interval = 1000 if in_wave else 250
+	var do_deep_scan = (now - _last_deep_scan_ms >= deep_interval)
+	if do_deep_scan:
+		_last_deep_scan_ms = now
+	var selections = _find_selection_nodes(do_deep_scan)
 	if not selections.empty():
 		_last_selection_seen_ms = now
 		for node in selections:
@@ -59,6 +65,8 @@ func _process(_delta: float) -> void:
 				continue
 			if _handle_selection(node, bridge, now):
 				return
+	if not do_deep_scan and (now - _last_selection_seen_ms >= 8000):
+		return
 	var ring_panels = _find_ring_panels()
 	for rp in ring_panels:
 		if is_instance_valid(rp):
@@ -123,7 +131,7 @@ func _scan_selections(node, out: Array, seen: Dictionary) -> void:
 		_scan_selections(c, out, seen)
 
 
-func _find_selection_nodes() -> Array:
+func _find_selection_nodes(do_deep_scan: bool = true) -> Array:
 	var out: Array = []
 	var seen: Dictionary = {}
 	var tree = get_tree()
@@ -131,9 +139,11 @@ func _find_selection_nodes() -> Array:
 		return out
 	for n in tree.get_nodes_in_group("hextech_selections"):
 		_add_selection_node(n, out, seen)
+	if not out.empty() or not do_deep_scan:
+		return out
 	if tree.root != null:
 		_scan_selections(tree.root, out, seen)
-	if tree.current_scene != null:
+	if out.empty() and tree.current_scene != null:
 		_scan_selections(tree.current_scene, out, seen)
 	return out
 

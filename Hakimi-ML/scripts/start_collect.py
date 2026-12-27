@@ -179,6 +179,30 @@ def _launch_brotato_via_steam() -> None:
         subprocess.Popen(["xdg-open", STEAM_LAUNCH_URL])
 
 
+def _pin_worker_affinity(pid: int, worker_idx: int) -> None:
+    """Pin worker onto distinct physical cores first (even logical CPUs), then SMT siblings."""
+    if sys.platform != "win32":
+        return
+    try:
+        n_cpu = max(1, int(os.cpu_count() or 1))
+        if n_cpu <= 2:
+            return
+        even_cores = list(range(0, n_cpu, 2))
+        odd_cores = list(range(1, n_cpu, 2))
+        order = even_cores + odd_cores
+        core_id = order[int(worker_idx) % len(order)]
+        import ctypes
+        PROCESS_SET_INFORMATION = 0x0200
+        handle = ctypes.windll.kernel32.OpenProcess(PROCESS_SET_INFORMATION, False, int(pid))
+        if handle:
+            try:
+                ctypes.windll.kernel32.SetProcessAffinityMask(handle, ctypes.c_size_t(1 << core_id))
+            finally:
+                ctypes.windll.kernel32.CloseHandle(handle)
+    except Exception:
+        pass
+
+
 def _launch_brotato_exe(
     exe: str,
     no_windowed: bool = False,
@@ -187,6 +211,8 @@ def _launch_brotato_exe(
     headless_render: bool = False,
     worker_index: int = 0,
     worker_appdata: Path | None = None,
+    normal_prio: bool = False,
+    pin_cores: bool = False,
 ) -> subprocess.Popen:
     exe_path = Path(exe).resolve()
     cmd = [str(exe_path)]
@@ -197,7 +223,15 @@ def _launch_brotato_exe(
             pos_y = 10 + (int(worker_index) // 4) * 210
             cmd.extend(["--resolution", "320x180", "--position", f"{pos_x},{pos_y}"])
     if headless_render:
-        cmd.append("--ml-headless=1")
+        cmd.extend([
+            "--ml-headless=1",
+            "--fixed-fps", "60",
+            "--disable-render-loop",
+            "--video-driver", "GLES2",
+            "--render-thread", "unsafe",
+            "--disable-delta-smoothing",
+            "--disable-vsync-via-compositor",
+        ])
     cmd.append(f"--ml-worker-id={int(worker_index)}")
     if not with_audio:
         cmd.extend(["--audio-driver", "Dummy"])
@@ -208,11 +242,11 @@ def _launch_brotato_exe(
         env = os.environ.copy()
         env["APPDATA"] = str(Path(worker_appdata).resolve())
     creationflags = (
-        getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
-        if sys.platform == "win32"
-        else 0
+        0
+        if normal_prio
+        else (getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0) if sys.platform == "win32" else 0)
     )
-    return subprocess.Popen(
+    proc = subprocess.Popen(
         cmd,
         cwd=str(exe_path.parent),
         env=env,
@@ -220,6 +254,9 @@ def _launch_brotato_exe(
         stderr=subprocess.DEVNULL,
         creationflags=creationflags,
     )
+    if pin_cores:
+        _pin_worker_affinity(proc.pid, worker_index)
+    return proc
 
 
 def _terminate_workers(workers_procs: list) -> None:
@@ -443,7 +480,19 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--fast-headless",
         dest="headless_render",
         action="store_true",
-        help="Strip wave rendering (320x180 + VisualServer render loop toggle + uncap physics) for high throughput",
+        help="Strip wave rendering (320x180 + fixed-fps 60 + GLES2 + disable-render-loop) for max throughput",
+    )
+    parser.add_argument(
+        "--normal-prio",
+        dest="normal_prio",
+        action="store_true",
+        help="Launch headless Brotato workers at normal OS priority instead of BELOW_NORMAL",
+    )
+    parser.add_argument(
+        "--no-pin-cores",
+        dest="no_pin_cores",
+        action="store_true",
+        help="Disable per-worker CPU core affinity pinning when headless",
     )
     parser.add_argument(
         "--isolate-profiles",
@@ -590,6 +639,8 @@ def main(argv: list[str] | None = None) -> None:
                     headless_render=headless_render,
                     worker_index=worker_idx,
                     worker_appdata=w_appdata,
+                    normal_prio=bool(args.normal_prio),
+                    pin_cores=bool(headless_render and not args.no_pin_cores and num_workers >= 2),
                 )
 
             def restart_workers():

@@ -361,6 +361,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--mods-path", dest="mods_path", default=None)
     parser.add_argument("--with-audio", dest="with_audio", action="store_true")
     parser.add_argument("--fast-headless", dest="headless_render", action="store_true")
+    parser.add_argument("--normal-prio", dest="normal_prio", action="store_true")
+    parser.add_argument("--no-pin-cores", dest="no_pin_cores", action="store_true")
     parser.add_argument("--watchdog-sec", dest="watchdog_sec", type=float, default=0.0)
     parser.add_argument("--launch-steam", dest="launch_steam", action="store_true")
     return parser
@@ -677,6 +679,8 @@ async def _run_async_pipeline(
                 headless_render=headless_render,
                 worker_index=worker_idx,
                 worker_appdata=w_appdata,
+                normal_prio=bool(getattr(args, "normal_prio", False)),
+                pin_cores=bool(headless_render and not getattr(args, "no_pin_cores", False) and num_workers >= 2),
             )
 
         def restart_workers():

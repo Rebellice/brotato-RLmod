@@ -68,6 +68,7 @@ var _hextech_driver = null
 var _autoloop_scene_id: int = 0
 var _autoloop_scene_since_ms: int = 0
 var _autoloop_last_action_ms: int = 0
+var _autoloop_last_scan_ms: int = 0
 var _autoloop_logged_scene_id: int = 0
 var _post_run_end_ms: int = 0
 
@@ -299,6 +300,10 @@ func is_headless_render() -> bool:
 	return enabled and _headless_render
 
 
+func is_in_wave() -> bool:
+	return _in_wave
+
+
 func sim_ticks_msec() -> int:
 	if is_speedup_active():
 		return int(_sim_ticks_ms)
@@ -307,6 +312,9 @@ func sim_ticks_msec() -> int:
 
 func _physics_process(delta: float) -> void:
 	if not enabled:
+		return
+	var tree = get_tree()
+	if tree != null and tree.paused:
 		return
 	_sim_ticks_ms += delta * 1000.0
 	_phys_ticks += 1
@@ -1284,8 +1292,15 @@ func _autoloop_tick(now: int) -> void:
 		return
 	if now - _autoloop_last_action_ms < cooldown_ms:
 		return
+	# Never recursively walk tree.root on every frame during active wave combat.
+	var scan_interval = 1000 if _in_wave else 250
+	if _post_run_end_ms <= 0 and (now - _autoloop_last_scan_ms < scan_interval):
+		return
+	_autoloop_last_scan_ms = now
 	var fname = str(scene.filename).to_lower() if ("filename" in scene) else ""
 	var sname = str(scene.name).to_lower()
+	if _in_wave and _post_run_end_ms <= 0 and (fname.find("main.tscn") >= 0 or sname == "main"):
+		return
 	# Check confirmation popups first (e.g. "Overwrite current run?" on StartButton),
 	# never clicking ConfirmButton inside Retry_WaveContainer.
 	if tree_root != null:
