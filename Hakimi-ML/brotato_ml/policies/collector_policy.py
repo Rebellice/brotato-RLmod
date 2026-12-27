@@ -28,6 +28,7 @@ AVOID_HEXTECH_IDS: frozenset[str] = frozenset({
     "prismatic_infinite_loop",
     "gold_five_bone_harvest",
     "prismatic_facebreaker",
+    "gold_quick_thinking",
 })
 
 DEFAULT_TARGET_CHARS: tuple[str, ...] = (

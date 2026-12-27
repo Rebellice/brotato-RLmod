@@ -2,6 +2,10 @@ extends Node
 
 const HARD_BAN_IDS = {
 	"prismatic_facebreaker": true,
+	"prismatic_infinite_loop": true,
+	"gold_quick_thinking": true,
+	"prismatic_skilled_sniper": true,
+	"gold_five_bone_harvest": true,
 }
 # Hakimi-ML Hextech driver.
 # Polls on a wall-clock cadence (0.15s), asks the Python policy for
@@ -316,7 +320,7 @@ func _handle_selection(node, bridge, now: int) -> bool:
 			"rerolls_left": rerolls_left,
 			"rebuild_pick": rebuild_pick,
 			"offers": offers
-		}, 180)
+		}, 1500)
 
 	var action = ""
 	var target_idx = -1
@@ -358,6 +362,21 @@ func _handle_selection(node, bridge, now: int) -> bool:
 		return false
 
 	var pick_card = cards_by_index.get(target_idx, null)
+	if pick_card != null and is_instance_valid(pick_card) and HARD_BAN_IDS.has(_augment_id(pick_card.augment)):
+		# Defense-in-depth: never pick a hard-banned augment if any safe pickable card or reroll exists.
+		var has_safe_alt = false
+		for _so in offers:
+			if bool(_so.get("can_pick", false)) and not HARD_BAN_IDS.has(str(_so.get("id", ""))):
+				has_safe_alt = true
+				break
+		if (not has_safe_alt) and rerolls_left > 0 and node.has_method("_on_card_single_reroll"):
+			print("BOTLOG ML hextech_action=reroll_hard_ban idx=%d id=%s rerolls=%d" % [
+				target_idx, _augment_id(pick_card.augment), rerolls_left])
+			node._on_card_single_reroll(pick_card)
+			_pause_after_action(now, bridge)
+			return true
+		if has_safe_alt:
+			pick_card = null
 	if pick_card == null or not is_instance_valid(pick_card) or _card_blocked(pick_card):
 		pick_card = null
 		var best_rank2 = -999
