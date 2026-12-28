@@ -79,20 +79,29 @@ function Read-DoubleDefault([string]$Prompt, [double]$Default, [double]$Min, [do
     return $Default
 }
 
-function Get-CompletedRuns([string]$DirPath, [int]$Danger) {
-    if (-not (Test-Path $DirPath)) {
-        return 0
+function Get-CompletedRunsBatch([array]$Specs) {
+    # Single stdlib-only Python invocation (zero torch import, 64 KB tail scan).
+    $results = @()
+    foreach ($s in $Specs) { $results += 0 }
+    $fastScript = Join-Path $MLRoot 'scripts\fast_count_runs.py'
+    if (-not (Test-Path $fastScript)) {
+        return $results
     }
     try {
-        $code = "import sys; from pathlib import Path; sys.path.insert(0, r'$MLRoot'); sys.path.insert(0, r'$MLRoot\scripts'); import rl_loop; print(rl_loop.count_completed_matching(Path(r'$DirPath'), $Danger))"
-        $out = & python -c $code 2>$null
-        $n = 0
-        if ($null -ne $out -and [int]::TryParse(("$out").Trim(), [ref]$n)) {
-            return $n
+        $pairs = @($Specs | ForEach-Object { "{0}|{1}" -f $_.Dir, $_.Danger })
+        $rawOut = & python $fastScript @pairs 2>$null
+        if ($null -ne $rawOut) {
+            $parts = ("$rawOut").Trim().Split(',')
+            for ($i = 0; $i -lt [math]::Min($parts.Length, $Specs.Count); $i++) {
+                $n = 0
+                if ([int]::TryParse($parts[$i].Trim(), [ref]$n)) {
+                    $results[$i] = $n
+                }
+            }
         }
     } catch {
     }
-    return 0
+    return $results
 }
 
 function Ensure-NoTexPck {
@@ -112,9 +121,14 @@ function Ensure-NoTexPck {
     }
 }
 
-$noHexCompleted = Get-CompletedRuns $NoHexReplayDir 6
-$d6Count = Get-CompletedRuns (Join-Path $MLRoot 'data_rl\replay') 6
-$d8Count = Get-CompletedRuns (Join-Path $MLRoot 'data_rl\replay_d8') 8
+$counts = Get-CompletedRunsBatch @(
+    @{ Dir = $NoHexReplayDir; Danger = 6 },
+    @{ Dir = (Join-Path $MLRoot 'data_rl\replay'); Danger = 6 },
+    @{ Dir = (Join-Path $MLRoot 'data_rl\replay_d8'); Danger = 8 }
+)
+$noHexCompleted = $counts[0]
+$d6Count = $counts[1]
+$d8Count = $counts[2]
 $hasNoHexCkpt = if (Test-Path $NoHexBestCkpt) { '已就绪' } else { '未生成' }
 
 Write-Host ''

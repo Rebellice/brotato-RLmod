@@ -411,8 +411,15 @@ def compute_iql_loss(
         sw_norm = None
 
     # Value expectile loss.
+    # Exclude single-head upgrade_reroll (action_type == 3) from the tau=0.70
+    # expectile target to break the v <-> meta_q[:, 2] positive feedback loop.
     v_per = expectile_loss(q_pred_target.detach() - out_s["v"], tau=tau)
-    v_loss = (v_per * sw_norm).mean() if sw_norm is not None else v_per.mean()
+    v_mask = (action_type != 3).to(dtype=out_s["v"].dtype)
+    if sw_norm is not None:
+        v_w = v_mask * sw_norm
+        v_loss = (v_per * v_w).sum() / v_w.sum().clamp_min(1.0)
+    else:
+        v_loss = (v_per * v_mask).sum() / v_mask.sum().clamp_min(1.0)
 
     # Twin Q loss (only actual state-transition purchases/picks/crate).
     after_mask = action_type == 0

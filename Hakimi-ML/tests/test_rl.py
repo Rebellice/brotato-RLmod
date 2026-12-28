@@ -1963,6 +1963,85 @@ class TestAsyncPipelineAndEnsemble(unittest.TestCase):
                 "rl_agent_20261227_test_r004.pt",
             ])
 
+    def test_8_symmetric_upgrade_scoring_and_v_loss_excludes_up_rr(self):
+        import threading
+        catalog = _STATE["catalog"]
+        m1 = BuildRLNet(catalog.num_augments, feat_dim=catalog.feat_dim, d_model=32, n_layers=1, n_heads=4, meta_feat_dim=9)
+        m2 = BuildRLNet(catalog.num_augments, feat_dim=catalog.feat_dim, d_model=32, n_layers=1, n_heads=4, meta_feat_dim=9)
+        policy = PureRLPolicy.__new__(PureRLPolicy)
+        policy.catalog = catalog
+        policy.device = torch.device("cpu")
+        policy.temperature = 0.0
+        policy.epsilon = 0.0
+        policy.wean_alpha = 0.0
+        policy.ucb_beta = 0.50
+        policy.target_chars = ["character_brawler"]
+        policy.target_danger = 6
+        policy.rng = random.Random(0)
+        policy._model_lock = threading.RLock()
+        policy.models = [m1, m2]
+        policy.model = m1
+        policy.ensemble_size = 2
+
+        bs = make_state(catalog, "character_brawler", wave=3, gold=80)
+        req = {
+            "type": "decide_upgrade",
+            "build_state": bs,
+            "can_reroll": True,
+            "reroll_price": 5,
+            "rerolls_used": 0,
+            "offers": [{"index": 0, "id": "upgrade_armor_1", "tier": 0, "can_pick": True, "effects": [["stat_armor", 1]]}],
+        }
+        # Member meta_q values diverge widely (0.0 vs 2.0 -> mean=1.0, std=1.0, mean+ucb=1.5).
+        # q_min is depressed to 0.9, while symmetric q_twin_mean is 1.1.
+        # Symmetric scoring must compare meta_mean(1.0) vs q_twin_mean(1.1) -> PICK (not reroll!).
+        fake_outs = {
+            "state_h": torch.zeros(2, 32),
+            "q_min": torch.tensor([0.9, 0.9]),
+            "q_twin_mean": torch.tensor([1.1, 1.1]),
+            "member_state_h": [torch.zeros(2, 32), torch.zeros(2, 32)],
+            "_models": [m1, m2],
+            "_ucb_beta": 0.50,
+        }
+        meta_calls = [
+            torch.tensor([[0.0, 0.0, 0.0, 0.0]]),
+            torch.tensor([[0.0, 0.0, 2.0, 0.0]]),
+        ]
+        with mock.patch.object(policy, "_forward_states", return_value=fake_outs), \
+             mock.patch.object(m1, "score_meta_action", return_value=meta_calls[0]), \
+             mock.patch.object(m2, "score_meta_action", return_value=meta_calls[1]):
+            r_single = policy.decide_upgrade(req)
+        fake_batch_outs = {
+            "state_h": torch.zeros(4, 32),
+            "q_min": torch.tensor([0.9, 0.9, 0.9, 0.9]),
+            "q_twin_mean": torch.tensor([1.1, 1.1, 1.1, 1.1]),
+            "member_state_h": [torch.zeros(4, 32), torch.zeros(4, 32)],
+            "_models": [m1, m2],
+            "_ucb_beta": 0.50,
+        }
+        with mock.patch.object(policy, "_forward_states", return_value=fake_batch_outs), \
+             mock.patch.object(m1, "score_meta_action", return_value=torch.cat([meta_calls[0], meta_calls[0]], dim=0)), \
+             mock.patch.object(m2, "score_meta_action", return_value=torch.cat([meta_calls[1], meta_calls[1]], dim=0)):
+            r_batch = policy.decide_upgrade_batch([req, req])[0]
+        self.assertEqual(r_single["action"], "pick")
+        self.assertAlmostEqual(r_single["score"], 1.1, places=5)
+        self.assertEqual(r_batch["action"], "pick")
+        self.assertAlmostEqual(r_batch["score"], 1.1, places=5)
+
+        # Verify v_loss ignores action_type == 3 (upgrade_reroll) rows completely.
+        raw_samples = load_rl_transitions([str(_STATE["episodes_dir"])], catalog, target_danger=6)[0][:8]
+        ds = RLTransitionDataset(raw_samples)
+        batch = collate_rl_batch([ds[i] for i in range(len(ds))])
+        batch["action_type"] = torch.tensor([0, 0, 1, 2, 3, 3, 0, 1], dtype=torch.long)
+        target_net = BuildRLNet(catalog.num_augments, feat_dim=catalog.feat_dim, d_model=32, n_layers=1, n_heads=4, meta_feat_dim=9)
+        m1.eval()
+        target_net.eval()
+        with torch.no_grad():
+            _, metrics_a = compute_iql_loss(m1, target_net, batch, tau=0.70)
+            target_net.meta_mlp[-1].bias.data[2] += 10.0  # explode upgrade_reroll head only
+            _, metrics_b = compute_iql_loss(m1, target_net, batch, tau=0.70)
+        self.assertAlmostEqual(metrics_a["v_loss"], metrics_b["v_loss"], places=6)
+
 
 if __name__ == "__main__":
     unittest.main()

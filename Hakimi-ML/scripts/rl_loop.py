@@ -25,7 +25,7 @@ if str(ROOT) not in sys.path:
 from brotato_ml.catalog import load_catalog
 from brotato_ml.dataset import load_episode_records
 from brotato_ml.rl_dataset import _resolve_danger, _first_record
-from scripts import start_collect, train_rl
+from scripts import fast_count_runs, start_collect, train_rl
 
 
 def _iter_jsonl(directory: Path) -> list[Path]:
@@ -35,19 +35,13 @@ def _iter_jsonl(directory: Path) -> list[Path]:
 
 
 def _is_complete_matching(path: Path, danger: int) -> bool:
-    records = load_episode_records(path)
-    if not records:
-        return False
-    if _first_record(records, "run_end") is None:
-        return False
-    resolved = _resolve_danger(records)
-    return resolved is not None and int(resolved) == int(danger)
+    return fast_count_runs.is_complete_matching_fast(path, danger)
 
 
-def count_completed_matching(replay_dir: Path, danger: int) -> int:
-    return sum(
-        1 for path in _iter_jsonl(replay_dir) if _is_complete_matching(path, danger)
-    )
+def count_completed_matching(
+    replay_dir: Path, danger: int, *, limit: int | None = None
+) -> int:
+    return fast_count_runs.count_completed_fast(replay_dir, danger, limit=limit)
 
 
 def seed_replay_buffer(
@@ -949,7 +943,9 @@ def run_async_loop(args: argparse.Namespace) -> list[dict[str, Any]]:
         copied = seed_replay_buffer(replay_dir, args.seed_dirs, int(args.danger))
         if copied:
             print(f"[async_rl] seeded {copied} matching danger={args.danger} runs", flush=True)
-        completed = count_completed_matching(replay_dir, int(args.danger))
+        completed = count_completed_matching(
+            replay_dir, int(args.danger), limit=int(args.warmstart_target)
+        )
         needed = max(0, int(args.warmstart_target) - completed)
         if needed > 0:
             print(f"[async_rl] warm-start: have {completed}, need {needed} more runs", flush=True)

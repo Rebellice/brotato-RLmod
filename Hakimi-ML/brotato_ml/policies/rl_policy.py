@@ -324,10 +324,16 @@ class PureRLPolicy:
             q_mean = q_stack.mean(dim=0)
             q_std = q_stack.std(dim=0, unbiased=False)
             q_agg = q_mean + ucb_beta * q_std
+            # Symmetric twin-average (no min(q1,q2) pessimism, no UCB bonus) for fair
+            # comparison against single-head meta_mlp actions such as upgrade_reroll.
+            q_twin_mean = torch.stack(
+                [0.5 * (out["q1"] + out["q2"]) for out in member_outs], dim=0
+            ).mean(dim=0)
             return {
                 "state_h": member_outs[0]["state_h"],
                 "q_min": q_agg,
                 "q_mean": q_mean,
+                "q_twin_mean": q_twin_mean,
                 "q_std": q_std,
                 "member_state_h": [out["state_h"] for out in member_outs],
                 "_models": models,
@@ -335,7 +341,11 @@ class PureRLPolicy:
             }
 
     def _score_meta_outputs(
-        self, outputs: Mapping[str, Any], meta_feats: torch.Tensor
+        self,
+        outputs: Mapping[str, Any],
+        meta_feats: torch.Tensor,
+        *,
+        include_ucb: bool = True,
     ) -> torch.Tensor:
         member_h = outputs.get("member_state_h")
         models = outputs.get("_models")
@@ -348,7 +358,7 @@ class PureRLPolicy:
             with torch.no_grad():
                 mf = meta_feats[..., : int(getattr(self.model, "meta_feat_dim", meta_feats.shape[-1]))]
                 return self.model.score_meta_action(outputs["state_h"][0:1], mf)
-        ucb_beta = float(outputs.get("_ucb_beta", self.ucb_beta))
+        ucb_beta = float(outputs.get("_ucb_beta", self.ucb_beta)) if include_ucb else 0.0
         with torch.no_grad():
             scores = torch.stack(
                 [
@@ -360,6 +370,8 @@ class PureRLPolicy:
                 ],
                 dim=0,
             )
+            if not include_ucb:
+                return scores.mean(dim=0)
             return scores.mean(dim=0) + ucb_beta * scores.std(dim=0, unbiased=False)
 
     def _score_lock_outputs(
@@ -758,9 +770,17 @@ class PureRLPolicy:
                 apply_effects_to_state(build_state, item["offer"].get("effects"))
             )
         outputs = self._forward_states(states)
-        q_all = outputs["q_min"].detach().cpu().numpy().reshape(-1).tolist()
+        # Symmetric comparison: compare twin-average Q (no min(q1,q2) pessimism)
+        # against meta mean (no UCB optimism bonus on high-variance single-head upgrade_reroll).
+        q_sym_t = outputs.get("q_twin_mean")
+        if q_sym_t is None:
+            if "q1" in outputs and "q2" in outputs:
+                q_sym_t = 0.5 * (outputs["q1"] + outputs["q2"])
+            else:
+                q_sym_t = outputs["q_min"]
+        q_all = q_sym_t.detach().cpu().numpy().reshape(-1).tolist()
         meta_q = self._score_meta_outputs(
-            outputs, self._meta_feats_tensor(req, build_state)
+            outputs, self._meta_feats_tensor(req, build_state), include_ucb=False
         )
         upgrade_reroll_q = float(meta_q[0, 2].detach().cpu().item())
 
@@ -919,6 +939,8 @@ class PureRLPolicy:
         outputs: Mapping[str, Any],
         base_indices: Sequence[int],
         meta_feats_batch: torch.Tensor,
+        *,
+        include_ucb: bool = True,
     ) -> torch.Tensor:
         idx_t = torch.tensor(list(base_indices), dtype=torch.long, device=self.device)
         member_h = outputs.get("member_state_h")
@@ -934,7 +956,7 @@ class PureRLPolicy:
                 return self.model.score_meta_action(
                     outputs["state_h"].index_select(0, idx_t), mf
                 )
-        ucb_beta = float(outputs.get("_ucb_beta", self.ucb_beta))
+        ucb_beta = float(outputs.get("_ucb_beta", self.ucb_beta)) if include_ucb else 0.0
         with torch.no_grad():
             scores = torch.stack(
                 [
@@ -946,6 +968,8 @@ class PureRLPolicy:
                 ],
                 dim=0,
             )
+            if not include_ucb:
+                return scores.mean(dim=0)
             return scores.mean(dim=0) + ucb_beta * scores.std(dim=0, unbiased=False)
 
     def _score_lock_batch_outputs(
@@ -1318,12 +1342,20 @@ class PureRLPolicy:
 
         if pending:
             outputs = self._forward_states(all_states)
-            q_all = outputs["q_min"].detach().cpu().numpy().reshape(-1).tolist()
+            q_sym_t = outputs.get("q_twin_mean")
+            if q_sym_t is None:
+                if "q1" in outputs and "q2" in outputs:
+                    q_sym_t = 0.5 * (outputs["q1"] + outputs["q2"])
+                else:
+                    q_sym_t = outputs["q_min"]
+            q_all = q_sym_t.detach().cpu().numpy().reshape(-1).tolist()
             meta_batch = torch.from_numpy(np.stack(meta_feats_list, axis=0)).to(
                 device=self.device, dtype=torch.float32
             )
             meta_q_all = (
-                self._score_meta_batch_outputs(outputs, base_indices, meta_batch)
+                self._score_meta_batch_outputs(
+                    outputs, base_indices, meta_batch, include_ucb=False
+                )
                 .detach()
                 .cpu()
                 .numpy()
