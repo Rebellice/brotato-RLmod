@@ -814,6 +814,9 @@ def _train_single_member(
             latest_sd = cpu_sd
             if ensemble_size == 1:
                 checkpoint_payload = {
+                    "checkpoint_version": 2,
+                    "upgrade_reroll_mode": "adv_paid",
+                    "ensemble_size": 1,
                     "model_state_dict": cpu_sd,
                     "model_kwargs": dict(model_kwargs),
                     "epoch": int(epoch),
@@ -852,6 +855,9 @@ def _train_single_member(
         # Ensure single-member warm-start regression guard keeps pre-round best checkpoint on disk.
         if ensemble_size == 1 and loaded and best_epoch == 0:
             guard_payload = {
+                "checkpoint_version": 2,
+                "upgrade_reroll_mode": "adv_paid",
+                "ensemble_size": 1,
                 "model_state_dict": best_sd,
                 "model_kwargs": dict(model_kwargs),
                 "epoch": 0,

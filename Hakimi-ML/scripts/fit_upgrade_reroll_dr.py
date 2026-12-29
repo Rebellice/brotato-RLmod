@@ -20,6 +20,7 @@ Usage::
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import time
 from pathlib import Path
@@ -32,6 +33,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from brotato_ml.catalog import load_catalog
+from brotato_ml.features import LOW_HP_WAVE_THRESHOLD
 from brotato_ml.models.rl_agent_net import BuildRLNet
 from brotato_ml.rewards import RETURN_SCALE, WAVE_REWARD_GAMMA
 from brotato_ml.rl_cache import concat_store_dicts, load_or_update_cached_store
@@ -62,7 +64,7 @@ def _extract_upgrade_stats(
                 qt = 0.5 * td + 0.5 * mc
             q_sym = 0.5 * (oa_o["q1"].float() + oa_o["q2"].float())
             res = qt - q_sym
-            w = torch.round(b["state_before"]["context_vec"][:, 0].float() * 10.0).long()
+            w = torch.round(b["state_before"]["context_vec"][:, 0].float() * float(LOW_HP_WAVE_THRESHOLD)).long()
             hs.append(os_o["state_h"].float())
             mfs.append(b["meta_feats"].float())
             res_l.append(res)
@@ -76,9 +78,14 @@ def fit_dr_head(args: argparse.Namespace) -> None:
         "cuda" if (args.device == "auto" and torch.cuda.is_available()) else (args.device if args.device != "auto" else "cpu")
     )
     catalog = load_catalog()
-    cache_dir = Path(args.cache_dir)
+    def _resolve_repo_path(p: str) -> Path:
+        pp = Path(p)
+        return pp if (pp.is_absolute() or pp.exists()) else (ROOT / pp)
+
+    cache_dir = _resolve_repo_path(args.cache_dir)
+    episodes_dirs = [_resolve_repo_path(d) for d in args.episodes_dirs]
     real_data, n_real, _, stats, _, _ = load_or_update_cached_store(
-        episodes_dirs=list(args.episodes_dirs),
+        episodes_dirs=episodes_dirs,
         cache_dir=cache_dir,
         catalog=catalog,
         target_danger=int(args.target_danger),
@@ -111,10 +118,13 @@ def fit_dr_head(args: argparse.Namespace) -> None:
     act_all = data["action_type"].long()
     mf_all = data["meta_feats"].float()
     rr_idx = torch.nonzero(act_all == 3, as_tuple=False).squeeze(1)
-    pk_idx = torch.nonzero((act_all == 0) & (mf_all[:, 7] > 0), as_tuple=False).squeeze(1)
+    if args.pk_scope == "all_act0":
+        pk_idx = torch.nonzero(act_all == 0, as_tuple=False).squeeze(1)
+    else:
+        pk_idx = torch.nonzero((act_all == 0) & (mf_all[:, 7] > 0), as_tuple=False).squeeze(1)
     if rr_idx.numel() < 16 or pk_idx.numel() < 16:
         raise ValueError(f"Insufficient decide_upgrade transitions: RR={rr_idx.numel()}, PK={pk_idx.numel()}")
-    print(f"[fit_dr] decide_upgrade counts: RR={rr_idx.numel()}, PK={pk_idx.numel()}", flush=True)
+    print(f"[fit_dr] scope={args.pk_scope} counts: RR={rr_idx.numel()}, PK={pk_idx.numel()}", flush=True)
 
     store = CompactRLTensorStore(data, total_n, device)
     rr_view = IndexedBatchView(store, rr_idx)
@@ -132,6 +142,8 @@ def fit_dr_head(args: argparse.Namespace) -> None:
     return_scale = float(ckpt.get("return_scale", RETURN_SCALE))
     lam_grid = [float(x) for x in str(args.lam_grid).split(",") if x.strip()]
     new_sds = []
+    fit_corrs: list[float] = []
+    b_up_globals: list[float] = []
     for mi, sd in enumerate(sds):
         model = BuildRLNet(**model_kwargs).to(device)
         model.load_state_dict(sd)
@@ -190,6 +202,8 @@ def fit_dr_head(args: argparse.Namespace) -> None:
                 f"mean={float((X_all @ w_final).mean()):+.4f} sd={float((X_all @ w_final).std()):.4f}",
                 flush=True,
             )
+            fit_corrs.append(float(corr))
+            b_up_globals.append(float(global_b.item()))
             model.meta_mlp[-1].weight.data[2].copy_(w_final[:-1])
             model.meta_mlp[-1].bias.data[2].copy_(w_final[-1])
             new_sds.append({k: v.detach().cpu().clone() for k, v in model.state_dict().items()})
@@ -198,12 +212,29 @@ def fit_dr_head(args: argparse.Namespace) -> None:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     payload = dict(ckpt)
     payload["upgrade_reroll_mode"] = "adv_paid"
-    payload["model_state_dict"] = new_sds[0]
+    payload["dr_fit_info"] = {
+        "fitted_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "wave_scale": float(LOW_HP_WAVE_THRESHOLD),
+        "pk_scope": str(args.pk_scope),
+        "max_recent_runs": int(args.max_recent_runs),
+        "cached_runs": int(stats.get("runs", 0)),
+        "rr_count": int(rr_idx.numel()),
+        "pk_count": int(pk_idx.numel()),
+        "b_up_globals": b_up_globals,
+        "val_corrs": fit_corrs,
+    }
+    member_vals = ckpt.get("member_val_losses")
+    best_idx = (
+        min(range(len(new_sds)), key=lambda i: float(member_vals[i]))
+        if (isinstance(member_vals, list) and len(member_vals) == len(new_sds))
+        else 0
+    )
+    payload["model_state_dict"] = new_sds[best_idx]
     if is_ens:
         payload["ensemble_state_dicts"] = new_sds
-    tmp = out_path.with_name(f".{out_path.name}.tmp")
+    tmp = out_path.with_name(f".{out_path.name}.{os.getpid()}.tmp")
     torch.save(payload, str(tmp))
-    tmp.replace(out_path)
+    os.replace(tmp, out_path)
     print(f"[fit_dr] saved adv_paid DR checkpoint -> {out_path} (runs={stats.get('runs', 0)})", flush=True)
 
 
@@ -215,6 +246,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--extra-dirs", nargs="*", default=[])
     p.add_argument("--cache-dir", default="checkpoints_rl/rl_cache")
     p.add_argument("--max-recent-runs", type=int, default=1800)
+    p.add_argument("--pk-scope", choices=["all_act0", "upgrade_nonzero_tier"], default="all_act0",
+                   help="Control-variate baseline scope (all_act0 includes tier-0-only upgrades)")
     p.add_argument("--target-danger", type=int, default=6)
     p.add_argument("--gamma", type=float, default=WAVE_REWARD_GAMMA)
     p.add_argument("--eb-shrinkage", type=float, default=50.0)

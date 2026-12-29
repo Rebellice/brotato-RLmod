@@ -982,7 +982,8 @@ class PureRLPolicy:
         meta_feats_batch: torch.Tensor,
         *,
         include_ucb: bool = True,
-    ) -> torch.Tensor:
+        return_std: bool = False,
+    ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
         idx_t = torch.tensor(list(base_indices), dtype=torch.long, device=self.device)
         member_h = outputs.get("member_state_h")
         models = outputs.get("_models")
@@ -994,9 +995,12 @@ class PureRLPolicy:
         ):
             with torch.no_grad():
                 mf = meta_feats_batch[..., : int(getattr(self.model, "meta_feat_dim", meta_feats_batch.shape[-1]))]
-                return self.model.score_meta_action(
+                mean_out = self.model.score_meta_action(
                     outputs["state_h"].index_select(0, idx_t), mf
                 )
+                if return_std:
+                    return mean_out, torch.zeros_like(mean_out)
+                return mean_out
         ucb_beta = float(outputs.get("_ucb_beta", self.ucb_beta)) if include_ucb else 0.0
         with torch.no_grad():
             scores = torch.stack(
@@ -1009,9 +1013,14 @@ class PureRLPolicy:
                 ],
                 dim=0,
             )
+            mean_scores = scores.mean(dim=0)
+            std_scores = scores.std(dim=0, unbiased=False)
+            if return_std:
+                out_scores = mean_scores if not include_ucb else (mean_scores + ucb_beta * std_scores)
+                return out_scores, std_scores
             if not include_ucb:
-                return scores.mean(dim=0)
-            return scores.mean(dim=0) + ucb_beta * scores.std(dim=0, unbiased=False)
+                return mean_scores
+            return mean_scores + ucb_beta * std_scores
 
     def _score_lock_batch_outputs(
         self,
@@ -1407,17 +1416,15 @@ class PureRLPolicy:
             meta_batch = torch.from_numpy(np.stack(meta_feats_list, axis=0)).to(
                 device=self.device, dtype=torch.float32
             )
-            meta_q_all = (
-                self._score_meta_batch_outputs(
-                    outputs, base_indices, meta_batch, include_ucb=False
-                )
-                .detach()
-                .cpu()
-                .numpy()
+            meta_q_t, meta_std_t = self._score_meta_batch_outputs(
+                outputs, base_indices, meta_batch, include_ucb=False, return_std=True
             )
+            meta_q_all = meta_q_t.detach().cpu().numpy()
+            meta_std_all = meta_std_t.detach().cpu().numpy()
             use_adv_paid = (
                 getattr(self, "checkpoint_info", {}).get("upgrade_reroll_mode") == "adv_paid"
             )
+            pess_beta = float(getattr(self, "upgrade_reroll_pess_beta", 1.5))
             for info in pending:
                 parsed = info["parsed"]
                 base_idx = info["base_idx"]
@@ -1431,7 +1438,12 @@ class PureRLPolicy:
                 ]
                 if info["reroll_allowed"]:
                     raw_meta_up = float(meta_q_all[info["meta_pos"], 2])
-                    rr_score = (float(q_all[base_idx + 1]) + raw_meta_up) if use_adv_paid else raw_meta_up
+                    std_meta_up = float(meta_std_all[info["meta_pos"], 2])
+                    rr_score = (
+                        float(q_all[base_idx + 1]) + (raw_meta_up - pess_beta * std_meta_up)
+                        if use_adv_paid
+                        else raw_meta_up
+                    )
                     candidates.append(
                         {
                             "action": "reroll",
