@@ -54,15 +54,17 @@ PRESETS: dict[str, dict[str, Any]] = {
         "rounds": 25,
         "runs_per_round": 48,
         "dyna_sim_runs": 200,
+        "normal_prio": True,
     },
     "stage2_light": {
         "kind": "stage2",
         "log_tag": "stage2_hex_d6_light",
-        "workers": 6,
+        "workers": 4,
         "danger": 6,
         "rounds": 10,
         "runs_per_round": 24,
-        "dyna_sim_runs": 200,
+        "dyna_sim_runs": 0,
+        "normal_prio": False,
     },
     "stage2_d8": {
         "kind": "stage2",
@@ -72,6 +74,7 @@ PRESETS: dict[str, dict[str, Any]] = {
         "rounds": 15,
         "runs_per_round": 32,
         "dyna_sim_runs": 0,
+        "normal_prio": True,
     },
     "stage1_nohex": {
         "kind": "stage1",
@@ -81,6 +84,7 @@ PRESETS: dict[str, dict[str, Any]] = {
         "rounds": 1,
         "runs_per_round": 150,
         "dyna_sim_runs": 0,
+        "normal_prio": False,
     },
 }
 
@@ -433,7 +437,7 @@ class DashboardController:
             "--async-pipeline", "--train-on-start",
             "--replay-dir", replay_dir, "--out-dir", out_dir,
             "--exe", str(EXE_PATH), "--workers", str(workers),
-            "--time-scale", "6.0", "--fast-headless", "--normal-prio",
+            "--time-scale", "6.0", "--fast-headless",
             "--danger", str(danger),
             "--warmstart-target", str(warm_t), "--warmstart-epochs", "35",
             "--rounds", str(p["rounds"]), "--runs-per-round", str(p["runs_per_round"]),
@@ -450,6 +454,8 @@ class DashboardController:
             "--eps-start", "0.10", "--eps-end", "0.05",
             "--watchdog-sec", "75",
         ]
+        if p.get("normal_prio", True):
+            argv.append("--normal-prio")
         if danger == 6 and (ROOT / "data_rl" / "replay_reroll_quarantine" / "episodes").exists():
             argv.extend(["--wm-extra-dirs", "data_rl/replay_reroll_quarantine/episodes"])
         if (not (ROOT / out_dir / "rl_agent_best.pt").exists()) and NOHEX_BEST.exists():
@@ -583,6 +589,8 @@ class DashboardController:
         env = os.environ.copy()
         env["PYTHONUTF8"] = "1"
         env["PYTHONIOENCODING"] = "utf-8"
+        env.setdefault("OMP_WAIT_POLICY", "PASSIVE")
+        env.setdefault("KMP_BLOCKTIME", "0")
         proc = subprocess.Popen(
             argv,
             cwd=str(cwd),

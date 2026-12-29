@@ -9,6 +9,8 @@ $ErrorActionPreference = 'Stop'
 $OutputEncoding = [System.Text.Encoding]::UTF8
 $env:PYTHONUTF8 = '1'
 $env:PYTHONIOENCODING = 'utf-8'
+$env:OMP_WAIT_POLICY = 'PASSIVE'
+$env:KMP_BLOCKTIME = '0'
 
 $MLRoot = 'C:\XboxGames\Brotato\mods-src\Hakimi-ML'
 $GuiScript = Join-Path $MLRoot 'scripts\launcher_gui.py'
