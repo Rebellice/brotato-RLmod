@@ -67,6 +67,7 @@ class PureRLPolicy:
         target_chars: Sequence[str] | None = None,
         target_danger: int = 6,
         allow_upgrade_reroll: bool = True,
+        upgrade_reroll_pess_beta: float = 1.5,
     ) -> None:
         self.catalog = catalog if catalog is not None else load_catalog()
         self.checkpoint_path = str(checkpoint_path)
@@ -88,6 +89,7 @@ class PureRLPolicy:
         )
         self.target_danger = int(target_danger)
         self.allow_upgrade_reroll = bool(allow_upgrade_reroll)
+        self.upgrade_reroll_pess_beta = max(0.0, _finite(upgrade_reroll_pess_beta, 1.5))
         self.rng = random.Random()
         self._model_lock = threading.RLock()
 
@@ -349,7 +351,8 @@ class PureRLPolicy:
         meta_feats: torch.Tensor,
         *,
         include_ucb: bool = True,
-    ) -> torch.Tensor:
+        return_std: bool = False,
+    ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
         member_h = outputs.get("member_state_h")
         models = outputs.get("_models")
         if (
@@ -360,7 +363,10 @@ class PureRLPolicy:
         ):
             with torch.no_grad():
                 mf = meta_feats[..., : int(getattr(self.model, "meta_feat_dim", meta_feats.shape[-1]))]
-                return self.model.score_meta_action(outputs["state_h"][0:1], mf)
+                mean_out = self.model.score_meta_action(outputs["state_h"][0:1], mf)
+                if return_std:
+                    return mean_out, torch.zeros_like(mean_out)
+                return mean_out
         ucb_beta = float(outputs.get("_ucb_beta", self.ucb_beta)) if include_ucb else 0.0
         with torch.no_grad():
             scores = torch.stack(
@@ -373,9 +379,14 @@ class PureRLPolicy:
                 ],
                 dim=0,
             )
+            mean_scores = scores.mean(dim=0)
+            std_scores = scores.std(dim=0, unbiased=False)
+            if return_std:
+                out_scores = mean_scores if not include_ucb else (mean_scores + ucb_beta * std_scores)
+                return out_scores, std_scores
             if not include_ucb:
-                return scores.mean(dim=0)
-            return scores.mean(dim=0) + ucb_beta * scores.std(dim=0, unbiased=False)
+                return mean_scores
+            return mean_scores + ucb_beta * std_scores
 
     def _score_lock_outputs(
         self,
@@ -795,14 +806,24 @@ class PureRLPolicy:
             else:
                 q_sym_t = outputs["q_min"]
         q_all = q_sym_t.detach().cpu().numpy().reshape(-1).tolist()
-        meta_q = self._score_meta_outputs(
-            outputs, self._meta_feats_tensor(req, build_state), include_ucb=False
+        meta_q, meta_std = self._score_meta_outputs(
+            outputs,
+            self._meta_feats_tensor(req, build_state),
+            include_ucb=False,
+            return_std=True,
         )
         raw_meta_up = float(meta_q[0, 2].detach().cpu().item())
+        std_meta_up = float(meta_std[0, 2].detach().cpu().item())
         use_adv_paid = (
             getattr(self, "checkpoint_info", {}).get("upgrade_reroll_mode") == "adv_paid"
         )
-        upgrade_reroll_q = (float(q_all[1]) + raw_meta_up) if use_adv_paid else raw_meta_up
+        if use_adv_paid:
+            # PBRL/EDAC lower confidence bound (LCB): penalize OOD ensemble disagreement
+            # on sparse high-cost/multi-reroll upgrade states without hard-coded rules.
+            pess_beta = float(getattr(self, "upgrade_reroll_pess_beta", 1.5))
+            upgrade_reroll_q = float(q_all[1]) + (raw_meta_up - pess_beta * std_meta_up)
+        else:
+            upgrade_reroll_q = raw_meta_up
 
         candidates: list[dict[str, Any]] = []
         for i, item in enumerate(parsed):
