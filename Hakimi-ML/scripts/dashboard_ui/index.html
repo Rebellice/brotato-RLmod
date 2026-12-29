@@ -1,0 +1,926 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>哈基米 RL 启动器</title>
+<style>
+  :root {
+    --bg: #0c0f16;
+    --bg-2: #121723;
+    --card: rgba(24, 29, 44, 0.86);
+    --card-hover: rgba(31, 38, 58, 0.95);
+    --border: rgba(148, 163, 214, 0.14);
+    --border-active: rgba(108, 152, 255, 0.72);
+    --text: #eef1f8;
+    --muted: #8b95b3;
+    --dim: #5e6783;
+    --accent: #638eff;
+    --accent-2: #48d1e8;
+    --green: #3cd093;
+    --yellow: #f4c152;
+    --purple: #b185ff;
+    --red: #ff6b7a;
+    --radius: 16px;
+    --radius-sm: 11px;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    height: 100%;
+    background:
+      radial-gradient(900px 420px at 12% -10%, rgba(99, 142, 255, 0.16), transparent 60%),
+      radial-gradient(760px 380px at 92% -5%, rgba(72, 209, 232, 0.12), transparent 58%),
+      radial-gradient(680px 460px at 50% 110%, rgba(177, 133, 255, 0.08), transparent 62%),
+      var(--bg);
+    color: var(--text);
+    font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    overflow-x: hidden;
+  }
+  .wrap {
+    max-width: 1320px;
+    margin: 0 auto;
+    padding: 20px 24px 26px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  /* Header */
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .logo {
+    width: 42px;
+    height: 42px;
+    border-radius: 13px;
+    background: linear-gradient(135deg, #5d87ff, #42d4e8);
+    display: grid;
+    place-items: center;
+    box-shadow: 0 8px 24px rgba(93, 135, 255, 0.32);
+    flex-shrink: 0;
+  }
+  .brand h1 {
+    font-size: 19px;
+    font-weight: 700;
+    letter-spacing: 0.2px;
+    line-height: 1.2;
+  }
+  .brand .sub {
+    font-size: 12px;
+    color: var(--muted);
+    margin-top: 2px;
+  }
+  .hdr-right {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 7px 13px;
+    border-radius: 999px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--muted);
+  }
+  .pill.idle .dot { background: #6f7a99; }
+  .pill.running .dot { background: var(--green); box-shadow: 0 0 0 4px rgba(60, 208, 147, 0.2); animation: pulse 1.6s infinite; }
+  .pill.training .dot { background: var(--accent-2); box-shadow: 0 0 0 4px rgba(72, 209, 232, 0.22); animation: pulse 1.2s infinite; }
+  .pill.dr .dot { background: var(--purple); box-shadow: 0 0 0 4px rgba(177, 133, 255, 0.24); animation: pulse 1.1s infinite; }
+  .pill.warn .dot { background: var(--yellow); }
+  .pill.err .dot { background: var(--red); }
+  @keyframes pulse {
+    0%, 100% { transform: scale(1); opacity: 1; }
+    50% { transform: scale(1.22); opacity: 0.72; }
+  }
+  .timer {
+    font-variant-numeric: tabular-nums;
+    font-family: "Cascadia Mono", Consolas, monospace;
+    font-size: 13px;
+    color: var(--muted);
+    padding: 7px 12px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid var(--border);
+  }
+
+  /* Alert Banner */
+  .banner {
+    display: none;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 14px;
+    border-radius: var(--radius-sm);
+    background: rgba(244, 193, 82, 0.11);
+    border: 1px solid rgba(244, 193, 82, 0.34);
+    color: #ffe09a;
+    font-size: 12.5px;
+  }
+  .banner.show { display: flex; }
+
+  /* Top Control Deck: Presets + Action Buttons */
+  .deck {
+    display: grid;
+    grid-template-columns: 1fr 270px;
+    gap: 14px;
+  }
+  .presets {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .preset {
+    cursor: pointer;
+    text-align: left;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 14px 14px 13px;
+    color: var(--text);
+    transition: all 0.16s ease;
+    position: relative;
+    overflow: hidden;
+  }
+  .preset:hover { background: var(--card-hover); transform: translateY(-1px); border-color: rgba(148,163,214,0.28); }
+  .preset.active {
+    background: linear-gradient(155deg, rgba(99, 142, 255, 0.18), rgba(72, 209, 232, 0.08));
+    border-color: var(--border-active);
+    box-shadow: 0 10px 28px rgba(70, 110, 230, 0.18);
+  }
+  .preset.active::after {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto 0;
+    height: 2px;
+    background: linear-gradient(90deg, var(--accent), var(--accent-2));
+  }
+  .preset-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    margin-bottom: 6px;
+  }
+  .preset-title { font-size: 14px; font-weight: 700; }
+  .badge-mini {
+    font-size: 10.5px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: rgba(99, 142, 255, 0.18);
+    color: #b7ceff;
+    white-space: nowrap;
+  }
+  .badge-mini.green { background: rgba(60, 208, 147, 0.18); color: #8af0c4; }
+  .badge-mini.purple { background: rgba(177, 133, 255, 0.18); color: #d5bcff; }
+  .preset-desc { font-size: 11.5px; color: var(--muted); line-height: 1.45; }
+  .preset-meta {
+    margin-top: 9px;
+    font-size: 11px;
+    color: var(--dim);
+    font-variant-numeric: tabular-nums;
+  }
+  .preset.active .preset-meta { color: #a7b8de; }
+  .preset:disabled { opacity: 0.55; cursor: not-allowed; transform: none; }
+
+  .actions {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .btn {
+    border: none;
+    cursor: pointer;
+    border-radius: 12px;
+    font-family: inherit;
+    font-weight: 700;
+    font-size: 14px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    transition: all 0.15s ease;
+  }
+  .btn:disabled { opacity: 0.38; cursor: not-allowed; transform: none !important; box-shadow: none !important; }
+  .btn-start {
+    height: 46px;
+    color: #ffffff;
+    background: linear-gradient(135deg, #5d87ff, #3bc8e6);
+    box-shadow: 0 8px 22px rgba(85, 138, 255, 0.34);
+  }
+  .btn-start:hover:not(:disabled) { filter: brightness(1.08); transform: translateY(-1px); }
+  .btn-stop {
+    height: 40px;
+    color: #fff;
+    background: linear-gradient(135deg, #e05263, #c93b4f);
+    box-shadow: 0 6px 18px rgba(224, 82, 99, 0.25);
+  }
+  .btn-stop:hover:not(:disabled) { filter: brightness(1.08); transform: translateY(-1px); }
+  .btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .btn-ghost {
+    height: 30px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--muted);
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+  }
+  .btn-ghost:hover:not(:disabled) { color: var(--text); background: rgba(255, 255, 255, 0.08); }
+
+  /* KPI Grid */
+  .kpis {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .kpi {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 15px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .kpi-label {
+    font-size: 11.5px;
+    color: var(--muted);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .kpi-val {
+    font-size: 27px;
+    font-weight: 800;
+    letter-spacing: -0.6px;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.1;
+  }
+  .kpi-val .unit { font-size: 13px; font-weight: 600; color: var(--muted); margin-left: 3px; }
+  .kpi-sub { font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .bar {
+    height: 7px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.07);
+    overflow: hidden;
+    margin-top: 2px;
+  }
+  .bar-fill {
+    height: 100%;
+    width: 0%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, var(--accent), var(--accent-2));
+    transition: width 0.35s ease;
+  }
+  .bar-split {
+    display: flex;
+    height: 7px;
+    border-radius: 999px;
+    overflow: hidden;
+    background: rgba(255, 255, 255, 0.07);
+    margin-top: 2px;
+  }
+  .seg-buy { background: var(--green); transition: width 0.35s ease; }
+  .seg-rr { background: var(--yellow); transition: width 0.35s ease; }
+  .seg-other { background: #4a5473; transition: width 0.35s ease; }
+
+  /* Charts & Live Feed */
+  .grid-main {
+    display: grid;
+    grid-template-columns: 1.55fr 1fr;
+    gap: 14px;
+  }
+  .charts-col { display: flex; flex-direction: column; gap: 14px; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 15px 16px 13px;
+  }
+  .card-hdr {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 10px;
+    gap: 8px;
+  }
+  .card-title { font-size: 13.5px; font-weight: 700; }
+  .legend { display: flex; gap: 12px; font-size: 11px; color: var(--muted); flex-wrap: wrap; }
+  .legend span { display: inline-flex; align-items: center; gap: 5px; }
+  .sw { width: 9px; height: 9px; border-radius: 3px; display: inline-block; }
+
+  .chart-box { position: relative; width: 100%; height: 175px; }
+  .chart-box.sm { height: 145px; }
+  .chart-box svg { width: 100%; height: 100%; display: block; overflow: visible; }
+  .chart-empty {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    color: var(--dim);
+    font-size: 12px;
+    pointer-events: none;
+  }
+  .charts-pair {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 14px;
+  }
+
+  /* Recent Runs Feed */
+  .feed-card { display: flex; flex-direction: column; min-height: 365px; max-height: 410px; }
+  .feed {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    overflow-y: auto;
+    padding-right: 3px;
+    flex: 1;
+  }
+  .feed::-webkit-scrollbar { width: 5px; }
+  .feed::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.12); border-radius: 99px; }
+  .run-item {
+    display: grid;
+    grid-template-columns: 64px 1fr auto;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 11px;
+    border-radius: var(--radius-sm);
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid rgba(255, 255, 255, 0.045);
+    font-size: 12px;
+  }
+  .run-item.win { background: rgba(60, 208, 147, 0.09); border-color: rgba(60, 208, 147, 0.25); }
+  .run-wave {
+    font-family: "Cascadia Mono", Consolas, monospace;
+    font-weight: 700;
+    font-size: 12.5px;
+    padding: 3px 8px;
+    border-radius: 8px;
+    text-align: center;
+    background: rgba(99, 142, 255, 0.14);
+    color: #b7ceff;
+  }
+  .run-item.win .run-wave { background: rgba(60, 208, 147, 0.22); color: #8af0c4; }
+  .run-info b { font-size: 12.5px; font-weight: 600; }
+  .run-info small { display: block; font-size: 11px; color: var(--muted); margin-top: 1px; }
+  .run-spd {
+    font-family: "Cascadia Mono", Consolas, monospace;
+    font-size: 11px;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+
+  /* Collapsible Raw Logs */
+  details.logs {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    overflow: hidden;
+  }
+  details.logs summary {
+    cursor: pointer;
+    list-style: none;
+    padding: 11px 16px;
+    font-size: 12.5px;
+    color: var(--muted);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    user-select: none;
+  }
+  details.logs summary:hover { color: var(--text); }
+  details.logs summary::-webkit-details-marker { display: none; }
+  .log-body {
+    background: #090b10;
+    border-top: 1px solid var(--border);
+    padding: 10px 14px;
+    font-family: "Cascadia Mono", Consolas, monospace;
+    font-size: 11.5px;
+    line-height: 1.5;
+    max-height: 240px;
+    overflow-y: auto;
+    white-space: pre-wrap;
+    word-break: break-all;
+    color: #c7d0e6;
+  }
+  .log-line.ok { color: var(--green); }
+  .log-line.warn { color: var(--yellow); }
+  .log-line.err { color: var(--red); }
+  .log-line.cyan { color: var(--accent-2); }
+  .log-line.dim { color: var(--dim); }
+
+  /* Footer Health Lights */
+  footer {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 14px;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11.5px;
+    color: var(--dim);
+    padding: 0 2px;
+  }
+  .lights { display: flex; flex-wrap: wrap; gap: 14px; }
+  .light { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
+  .light i { width: 7px; height: 7px; border-radius: 50%; background: var(--dim); display: inline-block; }
+  .light.on i { background: var(--green); }
+  .light.warn i { background: var(--yellow); }
+
+  /* Tooltip */
+  #tip {
+    position: fixed;
+    pointer-events: none;
+    display: none;
+    padding: 7px 10px;
+    border-radius: 9px;
+    background: rgba(14, 18, 28, 0.96);
+    border: 1px solid rgba(148, 163, 214, 0.28);
+    font-size: 11.5px;
+    color: var(--text);
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
+    z-index: 999;
+    white-space: nowrap;
+  }
+
+  @media (max-width: 1080px) {
+    .deck { grid-template-columns: 1fr; }
+    .presets { grid-template-columns: repeat(2, 1fr); }
+    .kpis { grid-template-columns: repeat(2, 1fr); }
+    .grid-main { grid-template-columns: 1fr; }
+    .charts-pair { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand">
+      <div class="logo" aria-hidden="true">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="none">
+          <path d="M5 9L4 4L9 6.8C9.9 6.5 10.9 6.3 12 6.3C13.1 6.3 14.1 6.5 15 6.8L20 4L19 9C19.6 10 20 11.2 20 12.5C20 16.6 16.4 19.5 12 19.5C7.6 19.5 4 16.6 4 12.5C4 11.2 4.4 10 5 9Z" fill="rgba(255,255,255,0.2)" stroke="#fff" stroke-width="1.8" stroke-linejoin="round"/>
+          <path d="M7.5 13.8L10.3 11.6L12.6 13.6L16.5 9.8" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </div>
+      <div>
+        <h1>哈基米 RL 训练启动器</h1>
+        <div class="sub">选好档位点开始 · 最佳参数与防乱刷新保护已自动配齐</div>
+      </div>
+    </div>
+    <div class="hdr-right">
+      <div id="statusPill" class="pill idle"><span class="dot"></span><span id="statusText">待命中</span></div>
+      <div id="timer" class="timer">00:00:00</div>
+    </div>
+  </header>
+
+  <div id="gppBanner" class="banner">
+    <span>⚠</span>
+    <span>检测到 <b>GamePPLite (游戏加加)</b> 正在运行，可能会注入无渲染窗口白吃 CPU；建议将其屏蔽 <code>C:\XboxGames\Brotato\Brotato.exe</code>。</span>
+  </div>
+
+  <section class="deck">
+    <div class="presets" id="presetGrid"></div>
+    <div class="actions">
+      <button id="btnStart" class="btn btn-start" onclick="startRun()">▶ 开始训练</button>
+      <button id="btnStop" class="btn btn-stop" onclick="stopRun()" disabled>■ 安全停止</button>
+      <div class="btn-row">
+        <button id="btnDr" class="btn btn-ghost" onclick="runDrOnly()">校准刷新头</button>
+        <button class="btn btn-ghost" onclick="openLogs()">打开日志</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="kpis">
+    <div class="kpi">
+      <div class="kpi-label"><span>本轮进度</span><span id="kpiRoundTxt">—</span></div>
+      <div class="kpi-val" id="kpiProg">0<span class="unit">/ 0 局</span></div>
+      <div class="bar"><div id="kpiProgBar" class="bar-fill"></div></div>
+      <div class="kpi-sub" id="kpiPoolSub">回放池扫描中...</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label"><span>均波表现</span><span id="kpiWinBadge" class="badge-mini green">胜率 —</span></div>
+      <div class="kpi-val" id="kpiWave">—<span class="unit">波</span></div>
+      <div class="kpi-sub" id="kpiWaveSub">来自最近完成的训练轮次</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label"><span>升级刷新率</span><span id="kpiRrTag" class="badge-mini purple">自动去偏</span></div>
+      <div class="kpi-val" id="kpiUpRr">—<span class="unit">%</span></div>
+      <div class="kpi-sub" id="kpiRrSub">每轮训练后自动 DR 校准 + 投票保守</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label"><span>商店花费 &amp; 模型</span><span id="kpiValLoss">val —</span></div>
+      <div class="kpi-val" id="kpiBuyPct">—<span class="unit">% 买道具</span></div>
+      <div class="bar-split">
+        <div id="segBuy" class="seg-buy" style="width:0%"></div>
+        <div id="segRr" class="seg-rr" style="width:0%"></div>
+        <div id="segOther" class="seg-other" style="width:100%"></div>
+      </div>
+      <div class="kpi-sub" id="kpiModelSub">读取模型状态...</div>
+    </div>
+  </section>
+
+  <section class="grid-main">
+    <div class="charts-col">
+      <div class="card">
+        <div class="card-hdr">
+          <div class="card-title">平均波次走势（每轮新局）</div>
+          <div class="legend">
+            <span><i class="sw" style="background:var(--accent-2)"></i>当轮均波</span>
+            <span><i class="sw" style="background:rgba(99,142,255,0.55)"></i>全池均波</span>
+          </div>
+        </div>
+        <div class="chart-box" id="chartWave"><div class="chart-empty">等待轮次数据...</div></div>
+      </div>
+      <div class="charts-pair">
+        <div class="card">
+          <div class="card-hdr">
+            <div class="card-title">花钱与刷新占比 (%)</div>
+            <div class="legend">
+              <span><i class="sw" style="background:var(--green)"></i>买入</span>
+              <span><i class="sw" style="background:var(--yellow)"></i>商刷</span>
+              <span><i class="sw" style="background:var(--purple)"></i>升刷</span>
+            </div>
+          </div>
+          <div class="chart-box sm" id="chartBehavior"><div class="chart-empty">等待行为数据...</div></div>
+        </div>
+        <div class="card">
+          <div class="card-hdr">
+            <div class="card-title">模型 Loss 收敛</div>
+            <div class="legend">
+              <span><i class="sw" style="background:var(--accent)"></i>val_loss</span>
+            </div>
+          </div>
+          <div class="chart-box sm" id="chartLoss"><div class="chart-empty">等待 Loss 数据...</div></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card feed-card">
+      <div class="card-hdr">
+        <div class="card-title">最近完成的对局</div>
+        <div class="legend"><span id="feedCount">0 局</span></div>
+      </div>
+      <div id="feed" class="feed">
+        <div class="chart-empty" style="position:static;padding:40px 0;">启动后这里会实时滚动每局战绩喵～</div>
+      </div>
+    </div>
+  </section>
+
+  <details class="logs" id="rawLogsBox">
+    <summary>
+      <span>▸ 原始技术日志（默认收起 · 出错时再点开看）</span>
+      <span id="logFileTxt" style="font-family:Consolas,monospace;font-size:11px;color:var(--dim);">未启动</span>
+    </summary>
+    <div id="logBody" class="log-body"></div>
+  </details>
+
+  <footer>
+    <div class="lights">
+      <span id="ltWm" class="light"><i></i>世界模型</span>
+      <span id="ltCache" class="light"><i></i>快速缓存</span>
+      <span id="ltNotex" class="light"><i></i>假贴图加速</span>
+      <span id="ltCfg" class="light"><i></i>runtime_config</span>
+      <span id="ltProcs" class="light"><i></i>工程版进程: 0</span>
+    </div>
+    <div>Steam 版游戏与存档全程隔离保护 · 关窗不乱杀其他程序</div>
+  </footer>
+</div>
+<div id="tip"></div>
+
+<script>
+const PRESET_LIST = [
+  { key: "stage2_d6", title: "D6 标准自进化", badge: "推荐", badgeCls: "green", desc: "12 并发极速无渲染 · 开海克斯 · 世界模型 + 自动去偏", meta: "25 轮 × 48 局 · 满血算力" },
+  { key: "stage2_light", title: "D6 轻量边玩边训", badge: "省资源", badgeCls: "", desc: "6 并发 · 适合一边用电脑一边挂机训练", meta: "10 轮 × 24 局 · 低占用" },
+  { key: "stage2_d8", title: "D8 高难挑战", badge: "进阶", badgeCls: "purple", desc: "12 并发 · 独立 D8 经验池与模型", meta: "15 轮 × 32 局 · 无模拟" },
+  { key: "stage1_nohex", title: "阶段 1 底座", badge: "已就绪", badgeCls: "", desc: "关海克斯纯 Pasha 示范采集与底座预训练", meta: "目标 150 局 · 6 并发" }
+];
+
+const CHAR_CN = {
+  character_well_rounded: "全能者",
+  character_brawler: "格斗家",
+  character_mage: "法师",
+  character_loud: "大嗓门",
+  character_gangster: "暴徒",
+  character_bull: "公牛",
+  character_chunky: "大块头",
+  character_cryptid: "神秘生物",
+};
+
+let selectedPreset = "stage2_d6";
+let isRunning = false;
+let logSeq = 0;
+let lastHistorySig = "";
+const tip = document.getElementById("tip");
+
+function renderPresets() {
+  const grid = document.getElementById("presetGrid");
+  grid.innerHTML = PRESET_LIST.map(p => `
+    <button class="preset ${p.key === selectedPreset ? "active" : ""}"
+            ${isRunning ? "disabled" : ""}
+            onclick="pickPreset('${p.key}')">
+      <div class="preset-top">
+        <span class="preset-title">${p.title}</span>
+        <span class="badge-mini ${p.badgeCls}">${p.badge}</span>
+      </div>
+      <div class="preset-desc">${p.desc}</div>
+      <div class="preset-meta">${p.meta}</div>
+    </button>
+  `).join("");
+}
+
+function pickPreset(key) {
+  if (isRunning) return;
+  selectedPreset = key;
+  renderPresets();
+}
+
+function fmtTime(sec) {
+  sec = Math.max(0, Math.floor(sec || 0));
+  const h = String(Math.floor(sec / 3600)).padStart(2, "0");
+  const m = String(Math.floor((sec % 3600) / 60)).padStart(2, "0");
+  const s = String(sec % 60).padStart(2, "0");
+  return `${h}:${m}:${s}`;
+}
+
+function showTip(evt, html) {
+  tip.innerHTML = html;
+  tip.style.display = "block";
+  const x = Math.min(window.innerWidth - 220, evt.clientX + 14);
+  const y = Math.max(12, evt.clientY - 36);
+  tip.style.left = x + "px";
+  tip.style.top = y + "px";
+}
+function hideTip() { tip.style.display = "none"; }
+
+function drawLineChart(elId, series, opts = {}) {
+  const box = document.getElementById(elId);
+  const n = Math.max(...series.map(s => s.values.length), 0);
+  if (n < 1 || series.every(s => s.values.every(v => v == null))) {
+    box.innerHTML = `<div class="chart-empty">${opts.emptyText || "暂无数据"}</div>`;
+    return;
+  }
+  const W = Math.max(300, box.clientWidth || 420);
+  const H = Math.max(120, box.clientHeight || 160);
+  const pad = { l: 36, r: 12, t: 10, b: 22 };
+  const iw = W - pad.l - pad.r;
+  const ih = H - pad.t - pad.b;
+
+  const allVals = [];
+  series.forEach(s => s.values.forEach(v => { if (v != null && isFinite(v)) allVals.push(v); }));
+  let minV = opts.minY != null ? opts.minY : Math.min(...allVals);
+  let maxV = opts.maxY != null ? opts.maxY : Math.max(...allVals);
+  if (maxV - minV < 1e-4) { maxV += 1; minV = Math.max(0, minV - 1); }
+  else {
+    const padY = (maxV - minV) * 0.14;
+    if (opts.minY == null) minV = Math.max(0, minV - padY);
+    if (opts.maxY == null) maxV += padY;
+  }
+
+  const xAt = i => pad.l + (n === 1 ? iw / 2 : (i / (n - 1)) * iw);
+  const yAt = v => pad.t + ih - ((v - minV) / (maxV - minV)) * ih;
+
+  let gridSvg = "";
+  const ticks = 4;
+  for (let t = 0; t <= ticks; t++) {
+    const v = minV + (maxV - minV) * (t / ticks);
+    const y = yAt(v);
+    const txt = opts.fmtY ? opts.fmtY(v) : (Math.abs(v) >= 10 ? v.toFixed(0) : v.toFixed(2));
+    gridSvg += `<line x1="${pad.l}" y1="${y}" x2="${W - pad.r}" y2="${y}" stroke="rgba(148,163,214,0.1)" stroke-dasharray="${t === 0 ? "" : "3,4"}" />`;
+    gridSvg += `<text x="${pad.l - 6}" y="${y + 4}" text-anchor="end" font-size="10" fill="#6f7a99">${txt}</text>`;
+  }
+
+  // X labels
+  const labels = opts.labels || [];
+  let xSvg = "";
+  const step = Math.max(1, Math.ceil(n / 6));
+  for (let i = 0; i < n; i += step) {
+    xSvg += `<text x="${xAt(i)}" y="${H - 5}" text-anchor="middle" font-size="10" fill="#6f7a99">${labels[i] ?? (i + 1)}</text>`;
+  }
+
+  let paths = "";
+  let areas = "";
+  let dots = "";
+  series.forEach((s, si) => {
+    const pts = [];
+    s.values.forEach((v, i) => {
+      if (v != null && isFinite(v)) pts.push([xAt(i), yAt(v), i, v]);
+    });
+    if (!pts.length) return;
+    const d = pts.map((p, k) => `${k === 0 ? "M" : "L"}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(" ");
+    if (s.fill && pts.length > 1) {
+      const gid = `grad_${elId}_${si}`;
+      areas += `<defs><linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${s.color}" stop-opacity="0.26"/><stop offset="100%" stop-color="${s.color}" stop-opacity="0"/></linearGradient></defs>`;
+      const areaD = `${d} L${pts[pts.length-1][0].toFixed(1)},${(pad.t+ih).toFixed(1)} L${pts[0][0].toFixed(1)},${(pad.t+ih).toFixed(1)} Z`;
+      areas += `<path d="${areaD}" fill="url(#${gid})" />`;
+    }
+    paths += `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="${s.width || 2.2}" stroke-linecap="round" stroke-linejoin="round" ${s.dash ? `stroke-dasharray="${s.dash}"` : ""} />`;
+    pts.forEach(p => {
+      const tipHtml = `${labels[p[2]] ? `<b>${labels[p[2]]}</b><br/>` : ""}${s.name}: <b>${opts.fmtTip ? opts.fmtTip(p[3]) : p[3].toFixed(2)}</b>`;
+      dots += `<circle cx="${p[0]}" cy="${p[1]}" r="${n <= 25 ? 3.2 : 2.2}" fill="${s.color}" stroke="#0c0f16" stroke-width="1.2"
+                 style="cursor:pointer" onmousemove="showTip(event, '${tipHtml.replace(/'/g, "\\'")}')" onmouseleave="hideTip()" />`;
+    });
+  });
+
+  box.innerHTML = `<svg viewBox="0 0 ${W} ${H}">${gridSvg}${xSvg}${areas}${paths}${dots}</svg>`;
+}
+
+function renderFeed(runs) {
+  const feed = document.getElementById("feed");
+  document.getElementById("feedCount").textContent = `${runs.length} 局`;
+  if (!runs.length) {
+    feed.innerHTML = `<div class="chart-empty" style="position:static;padding:40px 0;">启动后这里会实时滚动每局战绩喵～</div>`;
+    return;
+  }
+  feed.innerHTML = runs.map(r => {
+    const ch = CHAR_CN[r.char] || r.char || "未知";
+    const win = !!r.won || r.wave >= 20;
+    return `
+      <div class="run-item ${win ? "win" : ""}">
+        <div class="run-wave">W${r.wave}${win ? " 胜" : ""}</div>
+        <div class="run-info">
+          <b>${ch}</b>
+          <small>受伤 ${Number(r.dmg || 0).toFixed(0)} · 金币 ${Number(r.gold || 0).toFixed(0)}</small>
+        </div>
+        <div class="run-spd">${r.speed ? `${Number(r.speed).toFixed(1)}×` : ""}</div>
+      </div>`;
+  }).join("");
+}
+
+function updateLights(env) {
+  const set = (id, cls, txt) => {
+    const el = document.getElementById(id);
+    el.className = "light " + cls;
+    if (txt) el.innerHTML = `<i></i>${txt}`;
+  };
+  set("ltWm", env.wm ? "on" : "", `世界模型: ${env.wm ? "就绪" : "未建"}`);
+  set("ltCache", env.cache ? "on" : "", `快速缓存: ${env.cache ? "就绪" : "未建"}`);
+  set("ltNotex", env.notex ? "on" : "warn", `假贴图加速: ${env.notex ? "就绪" : "缺失"}`);
+  set("ltCfg", env.rt_enabled ? "on" : "", `runtime_config: ${env.rt_enabled ? "运行中" : "已关闭"}`);
+  set("ltProcs", env.xbox_procs > 0 ? "on" : "", `工程版进程: ${env.xbox_procs}`);
+  document.getElementById("gppBanner").classList.toggle("show", !!env.gamepp);
+}
+
+function appendLogs(lines) {
+  if (!lines || !lines.length) return;
+  const body = document.getElementById("logBody");
+  const nearBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 60;
+  const frag = document.createDocumentFragment();
+  lines.forEach(item => {
+    const div = document.createElement("div");
+    div.className = "log-line " + (item.tag || "");
+    div.textContent = item.text;
+    frag.appendChild(div);
+  });
+  body.appendChild(frag);
+  while (body.childNodes.length > 600) body.removeChild(body.firstChild);
+  if (nearBottom) body.scrollTop = body.scrollHeight;
+}
+
+function applyStatus(data) {
+  isRunning = !!data.running;
+  document.getElementById("btnStart").disabled = isRunning;
+  document.getElementById("btnDr").disabled = isRunning;
+  document.getElementById("btnStop").disabled = !isRunning;
+  renderPresets();
+
+  const pill = document.getElementById("statusPill");
+  pill.className = "pill " + (data.phase_cls || "idle");
+  document.getElementById("statusText").textContent = data.phase_text || "待命中";
+  document.getElementById("timer").textContent = fmtTime(data.elapsed_sec || 0);
+  if (data.log_file) document.getElementById("logFileTxt").textContent = data.log_file;
+
+  // KPI 1: progress
+  const pr = data.progress || {};
+  document.getElementById("kpiRoundTxt").textContent = pr.round_total > 0 ? `第 ${pr.round_cur}/${pr.round_total} 轮` : "—";
+  document.getElementById("kpiProg").innerHTML = `${pr.round_done || 0}<span class="unit">/ ${pr.round_target || 48} 局</span>`;
+  const pct = pr.round_target > 0 ? Math.min(100, (pr.round_done || 0) / pr.round_target * 100) : 0;
+  document.getElementById("kpiProgBar").style.width = `${pct.toFixed(1)}%`;
+  document.getElementById("kpiPoolSub").textContent = `D6: ${data.counts.d6} 局 · D8: ${data.counts.d8} 局 · 底座: ${data.counts.nohex}/${data.counts.stage1_target}`;
+
+  // KPI 2: wave & win
+  const hist = data.history || [];
+  const last = hist.length ? hist[hist.length - 1] : null;
+  const waveVal = data.live_avg_wave != null ? data.live_avg_wave : (last ? (last.round_avg_wave || last.pool_avg_wave || last.avg_wave) : null);
+  document.getElementById("kpiWave").innerHTML = `${waveVal != null ? Number(waveVal).toFixed(2) : "—"}<span class="unit">波</span>`;
+  const winTxt = last && last.round_runs ? `${last.round_wins}/${last.round_runs} (${(100 * last.round_wins / last.round_runs).toFixed(0)}%)` : (data.live_wins != null ? `${data.live_wins} 胜` : "—");
+  document.getElementById("kpiWinBadge").textContent = `胜率 ${winTxt}`;
+  document.getElementById("kpiWaveSub").textContent = last ? `最近第 ${last.round} 轮 · 全池均波 ${Number(last.pool_avg_wave || last.avg_wave || 0).toFixed(2)}` : "等待首轮数据";
+
+  // KPI 3: upgrade reroll
+  const upRr = last && last.upgrade_rr_pct != null ? Number(last.upgrade_rr_pct) : null;
+  document.getElementById("kpiUpRr").innerHTML = `${upRr != null ? upRr.toFixed(1) : "—"}<span class="unit">%</span>`;
+  const rrTag = document.getElementById("kpiRrTag");
+  if (upRr == null) { rrTag.textContent = "自动去偏"; }
+  else if (upRr <= 35) { rrTag.textContent = "健康"; rrTag.className = "badge-mini green"; }
+  else if (upRr <= 60) { rrTag.textContent = "偏高"; rrTag.className = "badge-mini"; }
+  else { rrTag.textContent = "注意连刷"; rrTag.className = "badge-mini purple"; }
+
+  // KPI 4: shop spend & model
+  const buyG = last && last.buy_spend_pct != null ? Number(last.buy_spend_pct) : 0;
+  const rrG = last && last.rr_spend_pct != null ? Number(last.rr_spend_pct) : 0;
+  const otherG = Math.max(0, 100 - buyG - rrG);
+  document.getElementById("kpiBuyPct").innerHTML = `${last && last.buy_spend_pct != null ? buyG.toFixed(1) : "—"}<span class="unit">% 买道具</span>`;
+  document.getElementById("segBuy").style.width = `${buyG}%`;
+  document.getElementById("segRr").style.width = `${rrG}%`;
+  document.getElementById("segOther").style.width = `${last ? otherG : 100}%`;
+  const m = data.model || {};
+  document.getElementById("kpiValLoss").textContent = m.val_loss != null ? `val ${Number(m.val_loss).toFixed(3)}` : "val —";
+  document.getElementById("kpiModelSub").textContent = m.exists
+    ? `${m.ensemble_size} 集成 · ${m.upgrade_reroll_mode || "abs_q"} · ${m.mtime || ""}`
+    : "未找到正式模型";
+
+  // Charts (redraw only when history length/last changes or window resizes)
+  const sig = JSON.stringify(hist.map(h => [h.round, h.round_avg_wave, h.val_loss, h.buy_spend_pct, h.upgrade_rr_pct]));
+  if (sig !== lastHistorySig) {
+    lastHistorySig = sig;
+    const labels = hist.map(h => `R${h.round}`);
+    drawLineChart("chartWave", [
+      { name: "当轮均波", color: "#48d1e8", fill: true, values: hist.map(h => h.round_avg_wave || h.avg_wave) },
+      { name: "全池均波", color: "rgba(99,142,255,0.65)", dash: "4,4", width: 1.7, values: hist.map(h => h.pool_avg_wave || h.avg_wave) },
+    ], { labels, emptyText: "还没有轮次记录，点击「开始训练」后这里会实时画折线图", fmtTip: v => v.toFixed(2) + " 波" });
+
+    drawLineChart("chartBehavior", [
+      { name: "买入花费", color: "#3cd093", values: hist.map(h => h.buy_spend_pct) },
+      { name: "商店刷新", color: "#f4c152", values: hist.map(h => h.rr_spend_pct) },
+      { name: "升级刷新", color: "#b185ff", values: hist.map(h => h.upgrade_rr_pct) },
+    ], { labels, minY: 0, maxY: 100, fmtY: v => v.toFixed(0) + "%", fmtTip: v => v.toFixed(1) + "%", emptyText: "等待行为统计" });
+
+    drawLineChart("chartLoss", [
+      { name: "val_loss", color: "#638eff", fill: true, values: hist.map(h => h.val_loss) },
+    ], { labels, fmtY: v => v.toFixed(2), fmtTip: v => v.toFixed(4), emptyText: "等待 Loss 数据" });
+  }
+
+  renderFeed(data.recent_runs || []);
+  updateLights(data.env || {});
+  if (data.logs) appendLogs(data.logs);
+  if (data.next_log_seq != null) logSeq = data.next_log_seq;
+}
+
+async function poll() {
+  try {
+    const r = await fetch(`/api/status?since=${logSeq}`, { cache: "no-store" });
+    if (r.ok) applyStatus(await r.json());
+  } catch (e) {}
+}
+
+async function startRun() {
+  document.getElementById("btnStart").disabled = true;
+  await fetch("/api/start", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ preset: selectedPreset }),
+  });
+  poll();
+}
+
+async function stopRun() {
+  document.getElementById("btnStop").disabled = true;
+  await fetch("/api/stop", { method: "POST" });
+  poll();
+}
+
+async function runDrOnly() {
+  document.getElementById("btnDr").disabled = true;
+  await fetch("/api/dr", { method: "POST" });
+  poll();
+}
+
+async function openLogs() {
+  await fetch("/api/open-logs", { method: "POST" });
+}
+
+window.addEventListener("resize", () => { lastHistorySig = ""; poll(); });
+renderPresets();
+poll();
+setInterval(poll, 1000);
+setInterval(() => fetch("/api/heartbeat", { method: "POST" }).catch(() => {}), 3000);
+</script>
+</body>
+</html>
