@@ -49,12 +49,13 @@ PRESETS: dict[str, dict[str, Any]] = {
     "stage2_d6": {
         "kind": "stage2",
         "log_tag": "stage2_hex_d6",
-        "workers": 12,
+        "workers": 8,
         "danger": 6,
         "rounds": 25,
         "runs_per_round": 48,
         "dyna_sim_runs": 200,
         "normal_prio": True,
+        "policy_device": "cuda",
     },
     "stage2_light": {
         "kind": "stage2",
@@ -65,16 +66,18 @@ PRESETS: dict[str, dict[str, Any]] = {
         "runs_per_round": 24,
         "dyna_sim_runs": 0,
         "normal_prio": False,
+        "policy_device": "cuda",
     },
     "stage2_d8": {
         "kind": "stage2",
         "log_tag": "stage2_hex_d8",
-        "workers": 12,
+        "workers": 8,
         "danger": 8,
         "rounds": 15,
         "runs_per_round": 32,
         "dyna_sim_runs": 0,
         "normal_prio": True,
+        "policy_device": "cuda",
     },
     "stage1_nohex": {
         "kind": "stage1",
@@ -85,6 +88,7 @@ PRESETS: dict[str, dict[str, Any]] = {
         "runs_per_round": 150,
         "dyna_sim_runs": 0,
         "normal_prio": False,
+        "policy_device": "cuda",
     },
 }
 
@@ -446,7 +450,7 @@ class DashboardController:
             "--dropout", "0.25", "--weight-decay", "0.02", "--patience", "3",
             "--lr", "2e-4", "--warmstart-lr-scale", "0.10",
             "--batch-size", "1024", "--amp", "bf16",
-            "--ucb-beta", "0.15", "--policy-device", "cpu", "--gpu-resident",
+            "--ucb-beta", "0.15", "--policy-device", str(p.get("policy_device", "cuda")), "--gpu-resident",
             "--dyna-sim-runs", str(p["dyna_sim_runs"]),
             "--dyna-pessimism", "0.25", "--dyna-sim-weight", "0.10", "--dyna-wm-refresh", "2",
             "--auto-dr-recent-runs", "1800",

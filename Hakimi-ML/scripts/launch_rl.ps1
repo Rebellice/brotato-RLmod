@@ -150,9 +150,9 @@ Write-Host '============================================================' -Foreg
 Write-Host ("当前进度: 阶段1(无海克斯Pasha) = {0}/{1} 局 [底座:{2}] | 阶段2(海克斯D6) = {3} 局 | 海克斯D8 = {4} 局" -f $noHexCompleted, $Stage1TargetRuns, $hasNoHexCkpt, $d6Count, $d8Count)
 Write-Host ''
 Write-Host '  [1] 阶段1 · 无海克斯 + 纯 Pasha（默认，直接回车） : 6 并发 × 6x | Danger 6 | 断点续采至 150 局 + 自动预训练底座'
-Write-Host '  [2] 阶段2 · 开海克斯 + 撤掉 Pasha 自进化         : 12 并发 × 极速无渲染 | Danger 6 | 25 轮×48 局 (独立海克斯池 + 世界模型)'
-Write-Host '  [3] 阶段2 · 边玩边训（轻量版）                   : 6 并发 × 极速无渲染 | Danger 6 | 10 轮×24 局 (~1 GB 显存)'
-Write-Host '  [4] 海克斯污染挑战（Danger 8）                   : 12 并发 × 极速无渲染 | Danger 8 | 15 轮×32 局 (独立经验池)'
+Write-Host '  [2] 阶段2 · 开海克斯 + 撤掉 Pasha 自进化         : 8 并发(独享物理核) × 显卡推理 | Danger 6 | 25 轮×48 局'
+Write-Host '  [3] 阶段2 · 边玩边训（轻量版）                   : 4 并发低优先级 × 显卡推理 | Danger 6 | 10 轮×24 局 (~28% CPU)'
+Write-Host '  [4] 海克斯污染挑战（Danger 8）                   : 8 并发(独享物理核) × 显卡推理 | Danger 8 | 15 轮×32 局 (独立经验池)'
 Write-Host '  [5] 自定义参数'
 Write-Host ''
 
@@ -226,21 +226,22 @@ switch ($choice) {
         $stageCommands += ,$trainArgs
     }
     default {
-        $workers = 12; $timeScale = 6.0; $danger = 6; $rounds = 25; $runsPerRound = 48; $dynaSimRuns = 200
+        $workers = 8; $timeScale = 6.0; $danger = 6; $rounds = 25; $runsPerRound = 48; $dynaSimRuns = 200
+        $normalPrio = $true
         $tempStart = '0.10'; $epsStart = '0.10'
         switch ($choice) {
             '2' {
-                $workers = 12; $timeScale = 6.0; $danger = 6; $rounds = 25; $runsPerRound = 48; $dynaSimRuns = 200
+                $workers = 8; $timeScale = 6.0; $danger = 6; $rounds = 25; $runsPerRound = 48; $dynaSimRuns = 200; $normalPrio = $true
             }
             '3' {
-                $workers = 6; $timeScale = 6.0; $danger = 6; $rounds = 10; $runsPerRound = 24; $dynaSimRuns = 200
+                $workers = 4; $timeScale = 6.0; $danger = 6; $rounds = 10; $runsPerRound = 24; $dynaSimRuns = 0; $normalPrio = $false
             }
             '4' {
-                $workers = 12; $timeScale = 6.0; $danger = 8; $rounds = 15; $runsPerRound = 32; $dynaSimRuns = 0
+                $workers = 8; $timeScale = 6.0; $danger = 8; $rounds = 15; $runsPerRound = 32; $dynaSimRuns = 0; $normalPrio = $true
                 $tempStart = '0.10'; $epsStart = '0.10'
             }
             '5' {
-                $workers = Read-IntDefault '并发 Worker 数 (1-16)' 12 1 16
+                $workers = Read-IntDefault '并发 Worker 数 (1-16)' 8 1 16
                 $danger = Read-IntDefault '目标难度 Danger (5-8)' 6 5 8
                 $rounds = Read-IntDefault '在线自进化轮数 Rounds' 15 1 100
                 $runsPerRound = Read-IntDefault '每轮采集局数 Runs/Round' 48 1 200
@@ -269,7 +270,6 @@ switch ($choice) {
             '--workers', "$workers",
             '--time-scale', ($timeScale.ToString([System.Globalization.CultureInfo]::InvariantCulture)),
             '--fast-headless',
-            '--normal-prio',
             '--danger', "$danger",
             '--warmstart-target', "$warmstartTarget",
             '--warmstart-epochs', '35',
@@ -288,7 +288,7 @@ switch ($choice) {
             '--batch-size', '1024',
             '--amp', 'bf16',
             '--ucb-beta', '0.15',
-            '--policy-device', 'cpu',
+            '--policy-device', 'cuda',
             '--gpu-resident',
             '--dyna-sim-runs', "$dynaSimRuns",
             '--dyna-pessimism', '0.25',
@@ -300,6 +300,9 @@ switch ($choice) {
             '--eps-end', '0.05',
             '--watchdog-sec', '75'
         )
+        if ($normalPrio) {
+            $pyArgs += '--normal-prio'
+        }
         if ($danger -eq 6) {
             $wmQuarantineDir = Join-Path $MLRoot 'data_rl\replay_reroll_quarantine\episodes'
             if (Test-Path $wmQuarantineDir) {
