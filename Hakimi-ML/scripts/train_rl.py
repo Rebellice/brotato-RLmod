@@ -695,6 +695,7 @@ def _train_single_member(
         no_improve = 0
 
         for epoch in range(1, epochs + 1):
+            t_ep = time.perf_counter()
             model.train()
             zero_t = torch.zeros((), dtype=torch.float32, device=device)
             running_t: dict[str, torch.Tensor] = {
@@ -786,14 +787,15 @@ def _train_single_member(
                 if ensemble_size > 1
                 else f"[rl epoch {epoch}/{epochs}]"
             )
-            if ensemble_size == 1 or epoch in (1, epochs) or val_loss < best_val_loss or best_sd is None:
-                print(
-                    f"{prefix} train_loss={train_metrics['loss']:.4f} "
-                    f"val_loss={val_loss:.4f} val_v={val_metrics['v_loss']:.4f} "
-                    f"val_q={val_metrics['q_loss']:.4f} val_meta={val_metrics['meta_loss']:.4f} "
-                    f"val_rank={val_metrics['rank_loss']:.4f}",
-                    flush=True,
-                )
+            ep_sec = time.perf_counter() - t_ep
+            mark = " *" if (val_loss < best_val_loss or best_sd is None) else ""
+            print(
+                f"{prefix} ({ep_sec:.1f}s) train_loss={train_metrics['loss']:.4f} "
+                f"val_loss={val_loss:.4f} val_v={val_metrics['v_loss']:.4f} "
+                f"val_q={val_metrics['q_loss']:.4f} val_meta={val_metrics['meta_loss']:.4f} "
+                f"val_rank={val_metrics['rank_loss']:.4f}{mark}",
+                flush=True,
+            )
 
             cpu_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
             latest_sd = cpu_sd
