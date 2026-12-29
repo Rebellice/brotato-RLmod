@@ -256,6 +256,7 @@ def load_or_update_cached_store(
     max_gpu_store_gb: float = 11.0,
     prefer_gpu_store: bool = True,
     chunk_files: int = DEFAULT_CHUNK_FILES,
+    max_recent_runs: int = 0,
 ) -> tuple[dict[str, Any], int, list[str], dict[str, Any], torch.device, bool]:
     """Incrementally cache completed episode transitions and return merged compact tensors.
 
@@ -386,12 +387,33 @@ def load_or_update_cached_store(
     manifest = {"schema": schema, "next_chunk": next_id, "chunks": valid_chunks}
     _atomic_write_json(manifest_path, manifest)
 
-    # Load all valid compact chunks onto CPU first to check exact byte size before VRAM upload.
+    # Optional sliding-window policy-era selection (never deletes disk files or cache chunks).
+    selected_chunks = valid_chunks
+    if int(max_recent_runs) > 0 and valid_chunks:
+        target_runs = int(max_recent_runs)
+        picked: list[dict[str, Any]] = []
+        acc_runs = 0
+        for ch in reversed(valid_chunks):
+            picked.append(ch)
+            ch_runs = int((ch.get("stats") or {}).get("runs", 0))
+            acc_runs += ch_runs
+            if acc_runs >= target_runs:
+                break
+        picked.reverse()
+        selected_chunks = picked
+        if len(selected_chunks) < len(valid_chunks):
+            print(
+                f"[rl_cache] sliding window: using newest {len(selected_chunks)}/{len(valid_chunks)} "
+                f"chunks (~{acc_runs} runs, target>={target_runs})",
+                flush=True,
+            )
+
+    # Load selected valid compact chunks onto CPU first to check exact byte size before VRAM upload.
     parts: list[tuple[dict[str, Any], int]] = []
     all_rids: list[str] = []
     chunk_stats_list: list[Mapping[str, Any]] = []
     total_bytes = 0
-    for ch in valid_chunks:
+    for ch in selected_chunks:
         payload = torch.load(str(cache_dir / ch["file"]), map_location="cpu", weights_only=False)
         n_ch = int(payload.get("num_samples", 0))
         d_ch = payload.get("data") or {}

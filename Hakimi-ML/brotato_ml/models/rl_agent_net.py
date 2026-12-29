@@ -438,9 +438,10 @@ def compute_iql_loss(
     # Train upgrade_reroll (action_type == 3) as a zero-centered residual advantage
     # over the paid afterstate Q(s_{gold - reroll_price}) so inference computes:
     #   score(reroll) = Q_sym(s_{gold - price}) + A_up_rr(s, meta_feats)
-    # This eliminates cross-head scale drift and survivor bias (mirrors hextech_reroll).
-    q_paid_target = (0.5 * (t_a["q1"] + t_a["q2"])).detach()
-    up_rr_adv_target = q_target - q_paid_target
+    # Use the ONLINE model's detached Q_sym(paid) (not the lagged EMA target_model)
+    # so A_up_rr stays strictly aligned with inference and does not absorb EMA lag.
+    q_paid_online = (0.5 * (out_a["q1"] + out_a["q2"])).detach()
+    up_rr_adv_target = q_target - q_paid_online
 
     # Keep small-sample damping on sparse upgrade_reroll (action_type == 3).
     # Divide by 3.0 to preserve the original meta_loss scale relative to v/q/rank.

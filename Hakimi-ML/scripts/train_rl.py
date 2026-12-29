@@ -111,6 +111,19 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=11.0,
         help="VRAM safety cap for GPU-resident replay tensor store (GB); falls back to CPU above cap",
     )
+    parser.add_argument(
+        "--max-recent-runs",
+        dest="max_recent_runs",
+        type=int,
+        default=0,
+        help="Optional sliding replay window: load only the newest cache chunks covering at least N runs (0 = all)",
+    )
+    parser.add_argument(
+        "--cache-dir",
+        dest="cache_dir",
+        default=None,
+        help="Optional override directory for incremental replay cache (defaults to <out-dir>/rl_cache)",
+    )
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--patience", type=int, default=8)
     parser.add_argument("--device", default="auto")
@@ -929,16 +942,18 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
     if use_cache:
         from brotato_ml.rl_cache import concat_store_dicts, load_or_update_cached_store
 
+        _cache_dir = Path(args.cache_dir) if getattr(args, "cache_dir", None) else (out_dir / "rl_cache")
         real_data, n_real, sample_rids, dataset_stats, store_device, _fell_back = (
             load_or_update_cached_store(
                 episodes_dirs=list(episodes_dirs),
-                cache_dir=out_dir / "rl_cache",
+                cache_dir=_cache_dir,
                 catalog=catalog,
                 target_danger=int(args.target_danger),
                 gamma=float(args.gamma),
                 pack_fn=CompactRLTensorStore.from_samples,
                 max_gpu_store_gb=max_gpu_store_gb,
                 prefer_gpu_store=use_gpu_resident,
+                max_recent_runs=int(getattr(args, "max_recent_runs", 0)),
             )
         )
         if n_real <= 0:
@@ -1121,7 +1136,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
             )
         best_payload = {
             "checkpoint_version": 2,
-        "upgrade_reroll_mode": "adv_paid",
+            "upgrade_reroll_mode": "adv_paid",
             "ensemble_size": int(ensemble_size),
             "model_state_dict": members[best_member_idx]["best_sd"],
             "ensemble_state_dicts": [m["best_sd"] for m in members],
