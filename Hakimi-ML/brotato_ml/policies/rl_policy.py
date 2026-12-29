@@ -66,6 +66,7 @@ class PureRLPolicy:
         ucb_beta: float = 0.0,
         target_chars: Sequence[str] | None = None,
         target_danger: int = 6,
+        allow_upgrade_reroll: bool = True,
     ) -> None:
         self.catalog = catalog if catalog is not None else load_catalog()
         self.checkpoint_path = str(checkpoint_path)
@@ -86,6 +87,7 @@ class PureRLPolicy:
             [str(c) for c in target_chars] if target_chars else list(DEFAULT_TARGET_CHARS)
         )
         self.target_danger = int(target_danger)
+        self.allow_upgrade_reroll = bool(allow_upgrade_reroll)
         self.rng = random.Random()
         self._model_lock = threading.RLock()
 
@@ -749,7 +751,11 @@ class PureRLPolicy:
         gold = max(0.0, _finite(build_state.get("gold", 0.0), 0.0))
         can_reroll = _as_bool(req.get("can_reroll", False))
         reroll_price = max(0.0, _finite(req.get("reroll_price", 0.0), 0.0))
-        reroll_allowed = can_reroll and gold + 1e-9 >= reroll_price
+        reroll_allowed = (
+            bool(getattr(self, "allow_upgrade_reroll", True))
+            and can_reroll
+            and gold + 1e-9 >= reroll_price
+        )
 
         parsed: list[dict[str, Any]] = []
         for pos, raw in offers:
@@ -1308,7 +1314,11 @@ class PureRLPolicy:
             gold = max(0.0, _finite(build_state.get("gold", 0.0), 0.0))
             can_reroll = _as_bool(req.get("can_reroll", False))
             reroll_price = max(0.0, _finite(req.get("reroll_price", 0.0), 0.0))
-            reroll_allowed = can_reroll and gold + 1e-9 >= reroll_price
+            reroll_allowed = (
+            bool(getattr(self, "allow_upgrade_reroll", True))
+            and can_reroll
+            and gold + 1e-9 >= reroll_price
+        )
             parsed = [
                 {"index": self._offer_index(raw, pos), "offer": raw}
                 for pos, raw in offers

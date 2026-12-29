@@ -327,6 +327,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         action=argparse.BooleanOptionalAction,
         default=None,
     )
+    parser.add_argument(
+        "--amp",
+        dest="amp",
+        choices=["auto", "bf16", "fp16", "off"],
+        default="auto",
+    )
     parser.add_argument("--async-pipeline", dest="async_pipeline", action="store_true")
     parser.add_argument("--train-on-start", dest="train_on_start", action="store_true")
     parser.add_argument("--dyna-sim-runs", dest="dyna_sim_runs", type=int, default=0)
@@ -458,6 +464,7 @@ def _train_argv(
         argv.append("--gpu-resident")
     elif gpu_res is False:
         argv.append("--no-gpu-resident")
+    argv.extend(["--amp", str(getattr(args, "amp", "auto"))])
     if init_checkpoint:
         argv.extend(["--init-checkpoint", str(init_checkpoint)])
     return argv

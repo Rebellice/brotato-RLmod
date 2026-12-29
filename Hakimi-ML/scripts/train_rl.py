@@ -91,6 +91,26 @@ def build_arg_parser() -> argparse.ArgumentParser:
         action=argparse.BooleanOptionalAction,
         default=None,
     )
+    parser.add_argument(
+        "--amp",
+        dest="amp",
+        choices=["auto", "bf16", "fp16", "off"],
+        default="auto",
+        help="Mixed precision mode on CUDA/ROCm (auto enables bf16 when supported and batch_size>=512)",
+    )
+    parser.add_argument(
+        "--no-cache",
+        dest="no_cache",
+        action="store_true",
+        help="Disable incremental compact replay tensor cache",
+    )
+    parser.add_argument(
+        "--max-gpu-store-gb",
+        dest="max_gpu_store_gb",
+        type=float,
+        default=11.0,
+        help="VRAM safety cap for GPU-resident replay tensor store (GB); falls back to CPU above cap",
+    )
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--patience", type=int, default=8)
     parser.add_argument("--device", default="auto")
@@ -383,6 +403,21 @@ class GPUResidentBatchStore(CompactRLTensorStore):
         super().__init__(built.data, built.num_samples, built.device)
 
 
+def _resolve_amp_dtype(amp_arg: str, device: torch.device, batch_size: int) -> torch.dtype | None:
+    if device.type != "cuda":
+        return None
+    mode = str(amp_arg or "auto").strip().lower()
+    if mode == "off":
+        return None
+    if mode == "bf16":
+        return torch.bfloat16 if torch.cuda.is_bf16_supported() else None
+    if mode == "fp16":
+        return torch.float16
+    if batch_size >= 512 and torch.cuda.is_bf16_supported():
+        return torch.bfloat16
+    return None
+
+
 def _evaluate(
     model: BuildRLNet,
     target_model: BuildRLNet,
@@ -393,6 +428,7 @@ def _evaluate(
     gamma: float,
     return_scale: float,
     batch_size: int = 128,
+    amp_dtype: torch.dtype | None = None,
 ) -> dict[str, float]:
     model.eval()
     target_model.eval()
@@ -412,18 +448,20 @@ def _evaluate(
         if is_batch_store
         else loader
     )
+    use_amp = (device.type == "cuda") and (amp_dtype is not None)
     with torch.no_grad():
         for raw_batch in batch_iter:
             batch = raw_batch if (is_batch_store and loader.device == device) else _move_batch(raw_batch, device)
-            _, metrics = compute_iql_loss(
-                model,
-                target_model,
-                batch,
-                tau=tau,
-                gamma=gamma,
-                return_scale=return_scale,
-                return_tensor_metrics=True,
-            )
+            with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_amp):
+                _, metrics = compute_iql_loss(
+                    model,
+                    target_model,
+                    batch,
+                    tau=tau,
+                    gamma=gamma,
+                    return_scale=return_scale,
+                    return_tensor_metrics=True,
+                )
             bsz = int(batch["wave_reward"].shape[0])
             for key in totals:
                 val = metrics.get(key)
@@ -594,11 +632,15 @@ def _train_single_member(
         for param in target_model.parameters():
             param.requires_grad_(False)
 
+        amp_dtype = _resolve_amp_dtype(getattr(args, "amp", "auto"), device, batch_size)
+        use_amp = (device.type == "cuda") and (amp_dtype is not None)
+        scaler = torch.amp.GradScaler("cuda", enabled=(use_amp and amp_dtype == torch.float16))
         eval_kwargs: dict[str, Any] = {
             "tau": float(args.tau),
             "gamma": float(args.gamma),
             "return_scale": RETURN_SCALE,
             "batch_size": batch_size,
+            "amp_dtype": amp_dtype,
         }
 
         # Epoch-0 real-validation regression guard when warm-starting.
@@ -647,19 +689,26 @@ def _train_single_member(
             for raw_batch in train_view.iter_batches(batch_size, shuffle=True, generator=idx_gen):
                 batch = raw_batch if train_view.device == device else _move_batch(raw_batch, device)
                 optimizer.zero_grad(set_to_none=True)
-                loss, metrics = compute_iql_loss(
-                    model,
-                    target_model,
-                    batch,
-                    tau=float(args.tau),
-                    gamma=float(args.gamma),
-                    return_scale=RETURN_SCALE,
-                    return_tensor_metrics=True,
-                )
-                if use_gpu_resident:
+                with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_amp):
+                    loss, metrics = compute_iql_loss(
+                        model,
+                        target_model,
+                        batch,
+                        tau=float(args.tau),
+                        gamma=float(args.gamma),
+                        return_scale=RETURN_SCALE,
+                        return_tensor_metrics=True,
+                    )
+                if use_gpu_resident and not scaler.is_enabled():
                     loss.backward()
                     torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
                     optimizer.step()
+                elif scaler.is_enabled():
+                    scaler.scale(loss).backward()
+                    scaler.unscale_(optimizer)
+                    torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                    scaler.step(optimizer)
+                    scaler.update()
                 else:
                     if not torch.isfinite(loss):
                         optimizer.zero_grad(set_to_none=True)
@@ -824,16 +873,16 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    samples, dataset_stats = load_rl_transitions(
-        list(episodes_dirs),
-        catalog,
-        target_danger=int(args.target_danger),
-        gamma=float(args.gamma),
-    )
-    if not samples:
-        raise ValueError(f"No RL transitions found in {episodes_dirs}")
-    for s in samples:
-        s["sample_weight"] = 1.0
+    use_cache = not bool(getattr(args, "no_cache", False))
+    max_gpu_store_gb = float(getattr(args, "max_gpu_store_gb", 11.0))
+    batch_size = max(1, int(args.batch_size))
+    amp_dtype = _resolve_amp_dtype(getattr(args, "amp", "auto"), device, batch_size)
+    if device.type == "cuda":
+        print(
+            f"[train_rl] device={device} batch_size={batch_size} "
+            f"amp={str(amp_dtype) if amp_dtype is not None else 'off'} cache={use_cache}",
+            flush=True,
+        )
 
     sim_dirs = list(getattr(args, "sim_dirs", None) or [])
     sim_weight = max(0.0, float(getattr(args, "sim_weight", 0.20)))
@@ -853,6 +902,73 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
             f"sim runs (sim_weight={sim_weight:.2f}, val=100% real)",
             flush=True,
         )
+    num_sim_samples = len(sim_samples)
+
+    if use_cache:
+        from brotato_ml.rl_cache import concat_store_dicts, load_or_update_cached_store
+
+        real_data, n_real, sample_rids, dataset_stats, store_device, _fell_back = (
+            load_or_update_cached_store(
+                episodes_dirs=list(episodes_dirs),
+                cache_dir=out_dir / "rl_cache",
+                catalog=catalog,
+                target_danger=int(args.target_danger),
+                gamma=float(args.gamma),
+                pack_fn=CompactRLTensorStore.from_samples,
+                max_gpu_store_gb=max_gpu_store_gb,
+                prefer_gpu_store=use_gpu_resident,
+            )
+        )
+        if n_real <= 0:
+            raise ValueError(f"No RL transitions found in {episodes_dirs}")
+        if _fell_back:
+            use_gpu_resident = False
+        if sim_samples:
+            sim_store = CompactRLTensorStore.from_samples(sim_samples, device=torch.device("cpu"))
+            del sim_samples
+            gc.collect()
+            if store_device.type == "cuda":
+                real_cpu, n_real_cpu = concat_store_dicts([(real_data, n_real)], torch.device("cpu"))
+                del real_data
+                merged_data, total_n = concat_store_dicts(
+                    [(real_cpu, n_real_cpu), (sim_store.data, sim_store.num_samples)],
+                    store_device,
+                )
+                del real_cpu, sim_store
+            else:
+                merged_data, total_n = concat_store_dicts(
+                    [(real_data, n_real), (sim_store.data, sim_store.num_samples)],
+                    store_device,
+                )
+                del real_data, sim_store
+            shared_store = CompactRLTensorStore(merged_data, total_n, store_device)
+        else:
+            shared_store = CompactRLTensorStore(real_data, n_real, store_device)
+    else:
+        samples, dataset_stats = load_rl_transitions(
+            list(episodes_dirs),
+            catalog,
+            target_danger=int(args.target_danger),
+            gamma=float(args.gamma),
+        )
+        if not samples:
+            raise ValueError(f"No RL transitions found in {episodes_dirs}")
+        for s in samples:
+            s["sample_weight"] = 1.0
+        n_real = len(samples)
+        sample_rids = [
+            str(s.get("run_id") if s.get("run_id") is not None else (s.get("meta") or {}).get("run_id", "unknown"))
+            for s in samples
+        ]
+        all_samples: list[Any] = list(samples)
+        if sim_samples:
+            all_samples.extend(sim_samples)
+        del samples, sim_samples
+        gc.collect()
+        store_device = device if use_gpu_resident else torch.device("cpu")
+        shared_store = CompactRLTensorStore.from_samples(all_samples, device=store_device)
+        del all_samples
+        gc.collect()
 
     n_heads = max(1, int(getattr(args, "n_heads", 4)))
     n_layers = max(1, int(getattr(args, "n_layers", 1)))
@@ -883,21 +999,15 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
 
     best_path = out_dir / "rl_agent_best.pt"
     latest_path = out_dir / "rl_agent_latest.pt"
-    batch_size = max(1, int(args.batch_size))
-    num_sim_samples = len(sim_samples)
 
     # Compute deterministic run-level fold IDs once (-1 = Dyna sim, strictly train-only!).
     real_run_ids: list[str] = []
     seen_rids: set[str] = set()
-    sample_rids: list[str] = []
-    for s in samples:
-        rid = str(s.get("run_id") if s.get("run_id") is not None else (s.get("meta") or {}).get("run_id", "unknown"))
-        sample_rids.append(rid)
+    for rid in sample_rids:
         if rid not in seen_rids:
             seen_rids.add(rid)
             real_run_ids.append(rid)
 
-    n_real = len(samples)
     fold_ids = np.full((n_real + num_sim_samples,), -1, dtype=np.int32)
     if ensemble_size > 1:
         sorted_rids = sorted(real_run_ids)
@@ -923,16 +1033,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
             for i, rid in enumerate(sample_rids):
                 fold_ids[i] = 0 if rid in val_set else 1
 
-    # Pack ALL transitions ONCE into a compact fp16/int16/uint8 store and release Python dicts.
-    all_samples: list[Any] = list(samples)
-    if sim_samples:
-        all_samples.extend(sim_samples)
-    del samples, sim_samples, sample_rids
-    gc.collect()
-
-    store_device = device if use_gpu_resident else torch.device("cpu")
-    shared_store = CompactRLTensorStore.from_samples(all_samples, device=store_device)
-    del all_samples
+    del sample_rids
     gc.collect()
     fold_t = torch.from_numpy(fold_ids).to(device=store_device, dtype=torch.int32)
 

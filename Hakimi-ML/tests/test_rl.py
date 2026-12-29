@@ -2042,6 +2042,98 @@ class TestAsyncPipelineAndEnsemble(unittest.TestCase):
             _, metrics_b = compute_iql_loss(m1, target_net, batch, tau=0.70)
         self.assertAlmostEqual(metrics_a["v_loss"], metrics_b["v_loss"], places=6)
 
+    def test_9_rl_cache_incremental_and_allow_upgrade_reroll_flag(self):
+        import threading
+        from brotato_ml.rl_cache import concat_store_dicts, load_or_update_cached_store
+
+        catalog = _STATE["catalog"]
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            ep_dir = tmp_p / "eps"
+            cache_dir = tmp_p / "cache"
+            ep_dir.mkdir(parents=True, exist_ok=True)
+            bs = make_state(catalog, "character_brawler", wave=2, gold=50)
+
+            def _write_ep(name: str, rid: str) -> Path:
+                fp = ep_dir / name
+                recs = [
+                    {"event": "run_start", "run_id": rid, "character_id": "character_brawler", "danger": 6},
+                    {"event": "decide_upgrade", "run_id": rid, "build_state": bs, "action": "pick", "index": 0,
+                     "request": {"type": "decide_upgrade", "reroll_price": 5, "can_reroll": True,
+                                 "offers": [{"index": 0, "tier": 1, "effects": [["stat_armor", 1]]},
+                                            {"index": 1, "tier": 0, "effects": [["stat_max_hp", 3]]}]}},
+                    {"event": "wave_end", "run_id": rid, "wave": 2, "survived": True, "build_state": bs},
+                    {"event": "run_end", "run_id": rid, "wave": 2, "final_wave": 2, "won": False, "danger": 6},
+                ]
+                fp.write_text("\n".join(json.dumps(r) for r in recs) + "\n", encoding="utf-8")
+                return fp
+
+            _write_ep("ep1.jsonl", "c-1")
+            _d1, n1, rids1, st1, _dev1, _fb1 = load_or_update_cached_store(
+                episodes_dirs=[ep_dir], cache_dir=cache_dir, catalog=catalog,
+                target_danger=6, gamma=0.96, pack_fn=train_rl.CompactRLTensorStore.from_samples,
+                prefer_gpu_store=False,
+            )
+            self.assertEqual(n1, 1)
+            self.assertEqual(st1["runs"], 1)
+
+            # Second call with no new files must reuse cached chunk without re-parsing.
+            with mock.patch("brotato_ml.rl_cache.load_rl_transitions", side_effect=AssertionError("should not re-parse")):
+                _d2, n2, rids2, st2, _dev2, _fb2 = load_or_update_cached_store(
+                    episodes_dirs=[ep_dir], cache_dir=cache_dir, catalog=catalog,
+                    target_danger=6, gamma=0.96, pack_fn=train_rl.CompactRLTensorStore.from_samples,
+                    prefer_gpu_store=False,
+                )
+            self.assertEqual(n2, n1)
+            self.assertEqual(rids2, rids1)
+
+            # Adding one new episode parses ONLY the new file and merges cleanly.
+            _write_ep("ep2.jsonl", "c-2")
+            _d3, n3, rids3, st3, _dev3, _fb3 = load_or_update_cached_store(
+                episodes_dirs=[ep_dir], cache_dir=cache_dir, catalog=catalog,
+                target_danger=6, gamma=0.96, pack_fn=train_rl.CompactRLTensorStore.from_samples,
+                prefer_gpu_store=False,
+            )
+            self.assertEqual(n3, 2)
+            self.assertEqual(st3["runs"], 2)
+            self.assertEqual(set(rids3), {"c-1", "c-2"})
+
+            # concat_store_dicts unifies different cand_mask widths.
+            a = {"cand_mask": torch.ones((2, 3), dtype=torch.uint8), "cand_states": {"x": torch.ones((2, 3, 4))}}
+            b = {"cand_mask": torch.ones((1, 5), dtype=torch.uint8), "cand_states": {"x": torch.ones((1, 5, 4))}}
+            merged, tot = concat_store_dicts([(a, 2), (b, 1)], torch.device("cpu"))
+            self.assertEqual(tot, 3)
+            self.assertEqual(tuple(merged["cand_mask"].shape), (3, 5))
+            self.assertEqual(tuple(merged["cand_states"]["x"].shape), (3, 5, 4))
+
+        # allow_upgrade_reroll=False must suppress reroll even when meta_q >> pick_q.
+        net = BuildRLNet(catalog.num_augments, feat_dim=catalog.feat_dim, d_model=32, n_layers=1, n_heads=4, meta_feat_dim=9)
+        policy = PureRLPolicy.__new__(PureRLPolicy)
+        policy.catalog = catalog
+        policy.device = torch.device("cpu")
+        policy.temperature = 0.0
+        policy.epsilon = 0.0
+        policy.wean_alpha = 0.0
+        policy.ucb_beta = 0.0
+        policy.target_chars = ["character_brawler"]
+        policy.target_danger = 6
+        policy.allow_upgrade_reroll = False
+        policy.rng = random.Random(0)
+        policy._model_lock = threading.RLock()
+        policy.models = [net]
+        policy.model = net
+        policy.ensemble_size = 1
+        req = {
+            "type": "decide_upgrade", "build_state": bs, "can_reroll": True,
+            "reroll_price": 1, "rerolls_used": 0,
+            "offers": [{"index": 0, "id": "upgrade_armor_1", "tier": 0, "can_pick": True, "effects": [["stat_armor", 1]]}],
+        }
+        fake_outs = {"state_h": torch.zeros(2, 32), "q_min": torch.tensor([0.0, 0.1])}
+        with mock.patch.object(policy, "_forward_states", return_value=fake_outs), \
+             mock.patch.object(net, "score_meta_action", return_value=torch.tensor([[0.0, 0.0, 99.0, 0.0]])):
+            r_no_rr = policy.decide_upgrade(req)
+        self.assertEqual(r_no_rr["action"], "pick")
+
 
 if __name__ == "__main__":
     unittest.main()

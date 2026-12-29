@@ -389,6 +389,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         action=argparse.BooleanOptionalAction,
         default=None,
     )
+    p.add_argument("--amp", dest="amp", choices=["auto", "bf16", "fp16", "off"], default="auto")
     return p
 
 
@@ -465,7 +466,8 @@ def main(argv: list[str] | None = None) -> None:
         try:
             ic = torch.load(str(init_ckpt), map_location="cpu", weights_only=False)
             skw = ic.get("model_kwargs") if isinstance(ic, dict) else None
-            if isinstance(skw, dict) and int(skw.get("meta_feat_dim", 8)) == 6:
+            from brotato_ml.models.rl_agent_net import META_FEAT_DIM
+            if isinstance(skw, dict) and int(skw.get("meta_feat_dim", 8)) in (6, int(META_FEAT_DIM)):
                 init_compatible = True
             del ic
         except Exception:
@@ -516,7 +518,7 @@ def main(argv: list[str] | None = None) -> None:
     else:
         print(
             f"[dyna_sim] skipped rollout (sim_runs={args.sim_runs}, "
-            f"init_exists={Path(init_ckpt).exists()}, init_6d_compatible={init_compatible})",
+            f"init_exists={Path(init_ckpt).exists()}, init_compatible={init_compatible})",
             flush=True,
         )
 
@@ -548,6 +550,7 @@ def main(argv: list[str] | None = None) -> None:
         rl_argv.append("--gpu-resident")
     elif args.gpu_resident is False:
         rl_argv.append("--no-gpu-resident")
+    rl_argv.extend(["--amp", str(getattr(args, "amp", "auto"))])
     if Path(init_ckpt).exists():
         rl_argv.extend(["--init-checkpoint", str(init_ckpt)])
 
