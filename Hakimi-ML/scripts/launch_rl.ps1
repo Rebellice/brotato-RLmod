@@ -145,7 +145,7 @@ Write-Host ''
 Write-Host '============================================================' -ForegroundColor Cyan
 Write-Host '   Hakimi-ML 土豆兄弟 两阶段课程学习 RL 启动器' -ForegroundColor Cyan
 Write-Host '   阶段1: 关海克斯 + 纯 Pasha 示范采满 150 局并预训练 6D 底座' -ForegroundColor DarkCyan
-Write-Host '   阶段2: 开海克斯 + 撤掉 Pasha + 底座热启动微调 + Dyna 推演' -ForegroundColor DarkCyan
+Write-Host '   阶段2: 开海克斯 + 撤掉 Pasha + 底座热启动微调 + 纯真机自进化' -ForegroundColor DarkCyan
 Write-Host '============================================================' -ForegroundColor Cyan
 Write-Host ("当前进度: 阶段1(无海克斯Pasha) = {0}/{1} 局 [底座:{2}] | 阶段2(海克斯D6) = {3} 局 | 海克斯D8 = {4} 局" -f $noHexCompleted, $Stage1TargetRuns, $hasNoHexCkpt, $d6Count, $d8Count)
 Write-Host ''
@@ -226,18 +226,18 @@ switch ($choice) {
         $stageCommands += ,$trainArgs
     }
     default {
-        $workers = 8; $timeScale = 6.0; $danger = 6; $rounds = 25; $runsPerRound = 48; $dynaSimRuns = 0
+        $workers = 8; $timeScale = 6.0; $danger = 6; $rounds = 25; $runsPerRound = 48
         $normalPrio = $true
         $tempStart = '0.10'; $epsStart = '0.10'
         switch ($choice) {
             '2' {
-                $workers = 8; $timeScale = 6.0; $danger = 6; $rounds = 25; $runsPerRound = 48; $dynaSimRuns = 0; $normalPrio = $true
+                $workers = 8; $timeScale = 6.0; $danger = 6; $rounds = 25; $runsPerRound = 48; $normalPrio = $true
             }
             '3' {
-                $workers = 4; $timeScale = 6.0; $danger = 6; $rounds = 10; $runsPerRound = 24; $dynaSimRuns = 0; $normalPrio = $false
+                $workers = 4; $timeScale = 6.0; $danger = 6; $rounds = 10; $runsPerRound = 24; $normalPrio = $false
             }
             '4' {
-                $workers = 8; $timeScale = 6.0; $danger = 8; $rounds = 15; $runsPerRound = 32; $dynaSimRuns = 0; $normalPrio = $true
+                $workers = 8; $timeScale = 6.0; $danger = 8; $rounds = 15; $runsPerRound = 32; $normalPrio = $true
                 $tempStart = '0.10'; $epsStart = '0.10'
             }
             '5' {
@@ -246,7 +246,6 @@ switch ($choice) {
                 $rounds = Read-IntDefault '在线自进化轮数 Rounds' 15 1 100
                 $runsPerRound = Read-IntDefault '每轮采集局数 Runs/Round' 48 1 200
                 $timeScale = Read-DoubleDefault '物理加速倍率 TimeScale (1-20)' 6.0 1.0 20.0
-                $dynaSimRuns = Read-IntDefault '每轮 Dyna 模拟推演局数 (0=关闭)' 200 0 2000
             }
         }
         if ($danger -eq 8) {
@@ -292,10 +291,6 @@ switch ($choice) {
             '--gpu-resident',
             '--train-max-recent-runs', '2800',
             '--auto-dr-recent-runs', '1800',
-            '--dyna-sim-runs', "$dynaSimRuns",
-            '--dyna-pessimism', '0.25',
-            '--dyna-sim-weight', '0.10',
-            '--dyna-wm-refresh', '5',
             '--temp-start', $tempStart,
             '--temp-end', '0.02',
             '--eps-start', $epsStart,
@@ -305,18 +300,12 @@ switch ($choice) {
         if ($normalPrio) {
             $pyArgs += '--normal-prio'
         }
-        if ($danger -eq 6) {
-            $wmQuarantineDir = Join-Path $MLRoot 'data_rl\replay_reroll_quarantine\episodes'
-            if (Test-Path $wmQuarantineDir) {
-                $pyArgs += @('--wm-extra-dirs', 'data_rl/replay_reroll_quarantine/episodes')
-            }
-        }
         $outBest = Join-Path (Join-Path $MLRoot $outDir) 'rl_agent_best.pt'
         if ((-not (Test-Path $outBest)) -and (Test-Path $NoHexBestCkpt)) {
             $pyArgs += @('--init-checkpoint', 'checkpoints_rl_nohex/rl_agent_best.pt')
-            Write-Host '[热启动] 检测到阶段1无海克斯底座，将自动作为阶段2初始权重微调（世界模型仍只用海克斯数据）。' -ForegroundColor Green
+            Write-Host '[热启动] 检测到阶段1无海克斯底座，将自动作为阶段2初始权重微调。' -ForegroundColor Green
         }
-        $stageLabels += "阶段2: 开海克斯自进化 (workers=$workers, danger=$danger, rounds=$rounds x $runsPerRound, dyna=$dynaSimRuns)"
+        $stageLabels += "阶段2: 开海克斯自进化 (workers=$workers, danger=$danger, rounds=$rounds x $runsPerRound)"
         $stageCommands += ,$pyArgs
     }
 }

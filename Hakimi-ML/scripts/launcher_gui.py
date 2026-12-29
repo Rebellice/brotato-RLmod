@@ -53,7 +53,6 @@ PRESETS: dict[str, dict[str, Any]] = {
         "danger": 6,
         "rounds": 25,
         "runs_per_round": 48,
-        "dyna_sim_runs": 0,
         "train_max_recent_runs": 2800,
         "warmstart_lr_scale": 0.15,
         "normal_prio": True,
@@ -66,7 +65,6 @@ PRESETS: dict[str, dict[str, Any]] = {
         "danger": 6,
         "rounds": 10,
         "runs_per_round": 24,
-        "dyna_sim_runs": 0,
         "train_max_recent_runs": 2800,
         "warmstart_lr_scale": 0.15,
         "normal_prio": False,
@@ -79,7 +77,6 @@ PRESETS: dict[str, dict[str, Any]] = {
         "danger": 8,
         "rounds": 15,
         "runs_per_round": 32,
-        "dyna_sim_runs": 0,
         "train_max_recent_runs": 2800,
         "warmstart_lr_scale": 0.15,
         "normal_prio": True,
@@ -92,7 +89,6 @@ PRESETS: dict[str, dict[str, Any]] = {
         "danger": 6,
         "rounds": 1,
         "runs_per_round": 150,
-        "dyna_sim_runs": 0,
         "normal_prio": False,
         "policy_device": "cuda",
     },
@@ -294,7 +290,7 @@ class DashboardController:
 
         # Cached slow probes updated on background thread so /api/status stays <5ms.
         self._env_cache: dict[str, Any] = {
-            "wm": False,
+            "dr_auto": True,
             "cache": False,
             "notex": False,
             "rt_enabled": False,
@@ -317,7 +313,7 @@ class DashboardController:
                 d6_n = fast_count_runs.count_completed_fast(D6_REPLAY, 6)
                 d8_n = fast_count_runs.count_completed_fast(D8_REPLAY, 8)
                 env = {
-                    "wm": (ROOT / "checkpoints_rl" / "world_model_best.pt").exists(),
+                    "dr_auto": (ROOT / "scripts" / "fit_upgrade_reroll_dr.py").exists(),
                     "cache": (ROOT / "checkpoints_rl" / "rl_cache" / "manifest.json").exists(),
                     "notex": NO_TEX_PCK.exists(),
                     "rt_enabled": _read_runtime_enabled(),
@@ -457,8 +453,6 @@ class DashboardController:
             "--lr", "2e-4", "--warmstart-lr-scale", str(p.get("warmstart_lr_scale", 0.15)),
             "--batch-size", "1024", "--amp", "bf16",
             "--ucb-beta", "0.15", "--policy-device", str(p.get("policy_device", "cuda")), "--gpu-resident",
-            "--dyna-sim-runs", str(p["dyna_sim_runs"]),
-            "--dyna-pessimism", "0.25", "--dyna-sim-weight", "0.10", "--dyna-wm-refresh", "5",
             "--train-max-recent-runs", str(p.get("train_max_recent_runs", 2800)),
             "--auto-dr-recent-runs", "1800",
             "--temp-start", "0.10", "--temp-end", "0.02",
@@ -467,8 +461,6 @@ class DashboardController:
         ]
         if p.get("normal_prio", True):
             argv.append("--normal-prio")
-        if danger == 6 and (ROOT / "data_rl" / "replay_reroll_quarantine" / "episodes").exists():
-            argv.extend(["--wm-extra-dirs", "data_rl/replay_reroll_quarantine/episodes"])
         if (not (ROOT / out_dir / "rl_agent_best.pt").exists()) and NOHEX_BEST.exists():
             argv.extend(["--init-checkpoint", "checkpoints_rl_nohex/rl_agent_best.pt"])
         return [("阶段2 自进化", argv)], p["log_tag"], p
