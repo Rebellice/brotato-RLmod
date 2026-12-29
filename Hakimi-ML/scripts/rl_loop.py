@@ -365,6 +365,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-pin-cores", dest="no_pin_cores", action="store_true")
     parser.add_argument("--watchdog-sec", dest="watchdog_sec", type=float, default=0.0)
     parser.add_argument("--keep-snapshots", dest="keep_snapshots", type=int, default=40)
+    parser.add_argument(
+        "--auto-dr-recent-runs",
+        dest="auto_dr_recent_runs",
+        type=int,
+        default=1800,
+        help="Automatically run fit_upgrade_reroll_dr.py after each training round using the newest N runs (0 = disable)",
+    )
     parser.add_argument("--launch-steam", dest="launch_steam", action="store_true")
     return parser
 
@@ -470,6 +477,103 @@ def _train_argv(
     return argv
 
 
+def _dr_argv(
+    args: argparse.Namespace,
+    ckpt_path: Path,
+    replay_dir: Path,
+    out_dir: Path,
+) -> list[str]:
+    return [
+        "--base-checkpoint",
+        str(ckpt_path),
+        "--out-checkpoint",
+        str(ckpt_path),
+        "--episodes-dirs",
+        str(replay_dir),
+        "--cache-dir",
+        str(out_dir / "rl_cache"),
+        "--max-recent-runs",
+        str(int(getattr(args, "auto_dr_recent_runs", 1800))),
+        "--target-danger",
+        str(int(args.danger)),
+        "--gamma",
+        str(float(args.gamma)),
+        "--device",
+        str(args.device),
+    ]
+
+
+def _maybe_run_dr_calibration_sync(
+    args: argparse.Namespace,
+    ckpt_path: Path,
+    replay_dir: Path,
+    out_dir: Path,
+) -> None:
+    dr_runs = int(getattr(args, "auto_dr_recent_runs", 1800))
+    if dr_runs <= 0 or (not ckpt_path.exists()):
+        return
+    if not (out_dir / "rl_cache" / "manifest.json").exists():
+        return
+    try:
+        from scripts import fit_upgrade_reroll_dr
+
+        dr_args = fit_upgrade_reroll_dr.build_arg_parser().parse_args(
+            _dr_argv(args, ckpt_path, replay_dir, out_dir)
+        )
+        fit_upgrade_reroll_dr.fit_dr_head(dr_args)
+    except Exception as exc:
+        print(f"[rl_loop] WARNING: auto DR calibration skipped: {exc}", flush=True)
+
+
+async def _run_dr_calibration_subprocess(
+    argv: list[str],
+    label: str,
+    proc_holder: list[Any] | None = None,
+) -> tuple[int, float]:
+    t0 = time.perf_counter()
+    cmd = [sys.executable, "-u", str(ROOT / "scripts" / "fit_upgrade_reroll_dr.py"), *argv]
+    env = os.environ.copy()
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    proc = await asyncio.create_subprocess_exec(
+        *cmd,
+        cwd=str(ROOT),
+        env=env,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
+    )
+    if proc_holder is not None:
+        proc_holder[:] = [proc]
+    try:
+        assert proc.stdout is not None
+        while True:
+            raw = await proc.stdout.readline()
+            if not raw:
+                break
+            line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+            if line:
+                try:
+                    print(f"[{label}] {line}", flush=True)
+                except UnicodeEncodeError:
+                    enc = sys.stdout.encoding or "utf-8"
+                    safe = line.encode(enc, errors="replace").decode(enc, errors="replace")
+                    print(f"[{label}] {safe}", flush=True)
+        rc = await proc.wait()
+        return int(rc), time.perf_counter() - t0
+    finally:
+        if proc.returncode is None:
+            try:
+                proc.terminate()
+                await asyncio.wait_for(proc.wait(), timeout=1.5)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+        if proc_holder is not None:
+            proc_holder.clear()
+
+
 def _train_once(
     args: argparse.Namespace,
     replay_dir: Path,
@@ -479,6 +583,7 @@ def _train_once(
 ) -> dict[str, Any]:
     argv = _train_argv(args, replay_dir, out_dir, epochs, init_checkpoint)
     train_rl.main(argv)
+    _maybe_run_dr_calibration_sync(args, out_dir / "rl_agent_best.pt", replay_dir, out_dir)
     summary_path = out_dir / "rl_train_summary.json"
     return json.loads(summary_path.read_text(encoding="utf-8"))
 
@@ -823,6 +928,23 @@ async def _run_async_pipeline(
         history.append(rec)
         _atomic_write_json(history_path, history)
         reload_target = best_ckpt if best_ckpt.exists() else latest_ckpt
+        dr_runs = int(getattr(args, "auto_dr_recent_runs", 1800))
+        if (
+            dr_runs > 0
+            and reload_target.exists()
+            and (out_dir / "rl_cache" / "manifest.json").exists()
+        ):
+            dr_rc, dr_dt = await _run_dr_calibration_subprocess(
+                _dr_argv(args, reload_target, replay_dir, out_dir),
+                f"dr r={round_idx}",
+                active_learner_proc,
+            )
+            if dr_rc != 0:
+                print(
+                    f"[async_rl] WARNING: auto DR calibration round {round_idx} exited with code {dr_rc} "
+                    f"after {dr_dt:.1f}s; continuing with uncalibrated adv_paid head",
+                    flush=True,
+                )
         snap_path = _save_round_snapshot(
             reload_target, out_dir, session_tag, round_idx, keep_snapshots
         )
