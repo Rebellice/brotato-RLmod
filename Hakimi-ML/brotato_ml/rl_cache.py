@@ -405,17 +405,26 @@ def load_or_update_cached_store(
     est_gb = total_bytes / 1e9
     max_gb = max(0.5, float(max_gpu_store_gb))
     fell_back_to_cpu = False
-    if prefer_gpu_store and est_gb <= max_gb and torch.cuda.is_available():
-        store_device = torch.device("cuda")
-    else:
-        store_device = torch.device("cpu")
-        if prefer_gpu_store and est_gb > max_gb:
+    if prefer_gpu_store and torch.cuda.is_available():
+        free_cap_gb = max_gb
+        try:
+            free_b, _total_b = torch.cuda.mem_get_info()
+            # Reserve 6.0 GB headroom for activations, grads, and ROCm buffers (and other apps/games).
+            free_cap_gb = min(max_gb, max(0.0, (free_b / 1e9) - 6.0))
+        except Exception:
+            pass
+        if est_gb <= free_cap_gb:
+            store_device = torch.device("cuda")
+        else:
+            store_device = torch.device("cpu")
             fell_back_to_cpu = True
             print(
-                f"[rl_cache] replay store is {est_gb:.2f} GB (> {max_gb:.2f} GB VRAM cap); "
-                f"keeping store on CPU to avoid ROCm VRAM spillover",
+                f"[rl_cache] replay store is {est_gb:.2f} GB (> {free_cap_gb:.2f} GB safe VRAM budget); "
+                f"keeping store on CPU to avoid VRAM spillover",
                 flush=True,
             )
+    else:
+        store_device = torch.device("cpu")
 
     merged_data, total_n = concat_store_dicts(parts, torch.device("cpu"))
     del parts
