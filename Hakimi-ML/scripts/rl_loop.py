@@ -343,7 +343,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--dyna-sim-runs", dest="dyna_sim_runs", type=int, default=0)
     parser.add_argument("--dyna-pessimism", dest="dyna_pessimism", type=float, default=0.25)
     parser.add_argument("--dyna-sim-weight", dest="dyna_sim_weight", type=float, default=0.20)
-    parser.add_argument("--dyna-wm-refresh", dest="dyna_wm_refresh", type=int, default=2)
+    parser.add_argument("--dyna-wm-refresh", dest="dyna_wm_refresh", type=int, default=5)
+    parser.add_argument(
+        "--train-max-recent-runs",
+        dest="train_max_recent_runs",
+        type=int,
+        default=0,
+        help="Optional sliding replay window passed to train_rl.py --max-recent-runs (0 = all)",
+    )
     parser.add_argument(
         "--wm-extra-dirs",
         dest="wm_extra_dirs",
@@ -477,6 +484,9 @@ def _train_argv(
     elif gpu_res is False:
         argv.append("--no-gpu-resident")
     argv.extend(["--amp", str(getattr(args, "amp", "auto"))])
+    max_recent = int(getattr(args, "train_max_recent_runs", 0))
+    if max_recent > 0:
+        argv.extend(["--max-recent-runs", str(max_recent)])
     if init_checkpoint:
         argv.extend(["--init-checkpoint", str(init_checkpoint)])
     return argv

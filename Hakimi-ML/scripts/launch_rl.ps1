@@ -226,12 +226,12 @@ switch ($choice) {
         $stageCommands += ,$trainArgs
     }
     default {
-        $workers = 8; $timeScale = 6.0; $danger = 6; $rounds = 25; $runsPerRound = 48; $dynaSimRuns = 200
+        $workers = 8; $timeScale = 6.0; $danger = 6; $rounds = 25; $runsPerRound = 48; $dynaSimRuns = 0
         $normalPrio = $true
         $tempStart = '0.10'; $epsStart = '0.10'
         switch ($choice) {
             '2' {
-                $workers = 8; $timeScale = 6.0; $danger = 6; $rounds = 25; $runsPerRound = 48; $dynaSimRuns = 200; $normalPrio = $true
+                $workers = 8; $timeScale = 6.0; $danger = 6; $rounds = 25; $runsPerRound = 48; $dynaSimRuns = 0; $normalPrio = $true
             }
             '3' {
                 $workers = 4; $timeScale = 6.0; $danger = 6; $rounds = 10; $runsPerRound = 24; $dynaSimRuns = 0; $normalPrio = $false
@@ -284,16 +284,18 @@ switch ($choice) {
             '--weight-decay', '0.02',
             '--patience', '3',
             '--lr', '2e-4',
-            '--warmstart-lr-scale', '0.10',
+            '--warmstart-lr-scale', '0.15',
             '--batch-size', '1024',
             '--amp', 'bf16',
             '--ucb-beta', '0.15',
             '--policy-device', 'cuda',
             '--gpu-resident',
+            '--train-max-recent-runs', '2800',
+            '--auto-dr-recent-runs', '1800',
             '--dyna-sim-runs', "$dynaSimRuns",
             '--dyna-pessimism', '0.25',
             '--dyna-sim-weight', '0.10',
-            '--dyna-wm-refresh', '2',
+            '--dyna-wm-refresh', '5',
             '--temp-start', $tempStart,
             '--temp-end', '0.02',
             '--eps-start', $epsStart,
