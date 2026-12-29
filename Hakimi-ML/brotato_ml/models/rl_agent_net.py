@@ -60,20 +60,15 @@ def mask_non_special_gold(
     stats_vec: torch.Tensor,
     char_mech: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Zero idle cash features for regular characters; keep ``last_wave.gold_earned``.
+    """Pass through gold and economy_ratio for all characters.
 
-    Only characters with ``hp_shop`` (e.g. Demon) or ``gold_to_hp`` (e.g. Saver/Lich)
-    retain raw cash as a direct combat/state strength input.
+    Previously these features were zeroed for non-special characters to discourage
+    hoarding, which blinded Q(s) to the purchasing-power cost of spending gold on
+    rerolls (making Q(s_{gold - price}) - Q(s) identically 0). Keeping gold visible
+    lets Twin-Q price shop/upgrade rerolls honestly end-to-end.
     """
-    keep_gold = (
-        (char_mech[:, CHAR_MECH_HP_SHOP_IDX] > 0.5)
-        | (char_mech[:, CHAR_MECH_GOLD_TO_HP_IDX] > 0.5)
-    ).to(dtype=context_vec.dtype)
-    ctx_out = context_vec.clone()
-    ctx_out[:, CONTEXT_GOLD_IDX] = ctx_out[:, CONTEXT_GOLD_IDX] * keep_gold
-    stats_out = stats_vec.clone()
-    stats_out[:, STATS_ECONOMY_RATIO_IDX] = stats_out[:, STATS_ECONOMY_RATIO_IDX] * keep_gold
-    return ctx_out, stats_out
+    del char_mech
+    return context_vec, stats_vec
 
 
 class BuildRLNet(nn.Module):
