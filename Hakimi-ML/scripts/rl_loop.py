@@ -340,23 +340,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--async-pipeline", dest="async_pipeline", action="store_true")
     parser.add_argument("--train-on-start", dest="train_on_start", action="store_true")
-    parser.add_argument("--dyna-sim-runs", dest="dyna_sim_runs", type=int, default=0)
-    parser.add_argument("--dyna-pessimism", dest="dyna_pessimism", type=float, default=0.25)
-    parser.add_argument("--dyna-sim-weight", dest="dyna_sim_weight", type=float, default=0.20)
-    parser.add_argument("--dyna-wm-refresh", dest="dyna_wm_refresh", type=int, default=5)
     parser.add_argument(
         "--train-max-recent-runs",
         dest="train_max_recent_runs",
         type=int,
         default=0,
         help="Optional sliding replay window passed to train_rl.py --max-recent-runs (0 = all)",
-    )
-    parser.add_argument(
-        "--wm-extra-dirs",
-        dest="wm_extra_dirs",
-        nargs="*",
-        default=[],
-        help="Additional REAL episode dirs forwarded to dyna_train.py for WorldModel training only",
     )
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--patience", type=int, default=6)
@@ -881,47 +870,14 @@ async def _run_async_pipeline(
             init_ckpt,
             seed_override=int(args.seed) + round_idx * 97,
         )
-        dyna_runs = max(0, int(getattr(args, "dyna_sim_runs", 0)))
-        script_name = "train_rl.py"
-        if dyna_runs > 0:
-            script_name = "dyna_train.py"
-            wm_path = out_dir / "world_model_best.pt"
-            sim_dir = ROOT / "data_rl" / f"dyna_sim_d{int(args.danger)}"
-            wm_refresh = max(1, int(getattr(args, "dyna_wm_refresh", 2)))
-            argv.extend([
-                "--sim-runs", str(dyna_runs),
-                "--sim-dir", str(sim_dir),
-                "--world-model-path", str(wm_path),
-                "--pessimism-beta", str(float(getattr(args, "dyna_pessimism", 0.25))),
-                "--sim-weight", str(float(getattr(args, "dyna_sim_weight", 0.20))),
-                "--rollout-temp", str(float(temp)),
-                "--rollout-eps", str(float(eps)),
-                "--rollout-ucb", str(float(ucb)),
-            ])
-            if wm_path.exists() and (round_idx % wm_refresh != 0):
-                argv.append("--skip-wm-train")
-            raw_wm_extras = [
-                str((ROOT / d).resolve()) if not Path(d).is_absolute() else str(Path(d))
-                for d in (getattr(args, "wm_extra_dirs", None) or [])
-                if d
-            ]
-            wm_extras = []
-            for p in raw_wm_extras:
-                if Path(p).exists():
-                    wm_extras.append(p)
-                else:
-                    print(f"[async_rl] WARNING: --wm-extra-dirs path not found, skipping: {p}", flush=True)
-            if wm_extras:
-                argv.extend(["--wm-extra-dirs", *wm_extras])
         nonlocal window_start_ts
         runs_before = completed_runs
-        tag = "Dyna GPU trainer" if dyna_runs > 0 else "GPU trainer"
         print(
-            f"[async_rl] round {round_idx}/{rounds} {tag} started in background "
-            f"while CPU actors keep running (completed_runs={runs_before}, dyna_sim={dyna_runs})",
+            f"[async_rl] round {round_idx}/{rounds} GPU trainer started in background "
+            f"while CPU actors keep running (completed_runs={runs_before})",
             flush=True,
         )
-        rc, dt = await _spawn_train_subprocess(argv, f"gpu r={round_idx}", active_learner_proc, script_name=script_name)
+        rc, dt = await _spawn_train_subprocess(argv, f"gpu r={round_idx}", active_learner_proc, script_name="train_rl.py")
         if rc != 0:
             print(f"[async_rl] WARNING: GPU trainer round {round_idx} exited with code {rc} after {dt:.1f}s", flush=True)
             return False
