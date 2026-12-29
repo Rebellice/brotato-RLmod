@@ -165,6 +165,7 @@ class PureRLPolicy:
             "d_model": int(loaded[0].d_model),
             "n_layers": int(kwargs.get("n_layers", 1)),
             "meta_feat_dim": int(loaded[0].meta_feat_dim),
+            "upgrade_reroll_mode": str(checkpoint.get("upgrade_reroll_mode", "abs_q")),
             "val_loss": _finite(checkpoint.get("val_loss", 0.0), 0.0),
             "checkpoint": path_str,
         }
@@ -770,7 +771,16 @@ class PureRLPolicy:
                 return {"action": "reroll", "index": -1, "explore": False, "score": 0.0}
             return {"action": "pick", "index": -1, "explore": False, "score": 0.0}
 
-        states: list[Mapping[str, Any]] = [build_state]
+        paid_state = copy.deepcopy(dict(build_state))
+        _new_g = max(0.0, gold - reroll_price)
+        paid_state["gold"] = (
+            int(_new_g)
+            if isinstance(build_state.get("gold", 0), int)
+            and not isinstance(build_state.get("gold", 0), bool)
+            and float(_new_g).is_integer()
+            else float(_new_g)
+        )
+        states: list[Mapping[str, Any]] = [build_state, paid_state]
         for item in parsed:
             states.append(
                 apply_effects_to_state(build_state, item["offer"].get("effects"))
@@ -788,11 +798,15 @@ class PureRLPolicy:
         meta_q = self._score_meta_outputs(
             outputs, self._meta_feats_tensor(req, build_state), include_ucb=False
         )
-        upgrade_reroll_q = float(meta_q[0, 2].detach().cpu().item())
+        raw_meta_up = float(meta_q[0, 2].detach().cpu().item())
+        use_adv_paid = (
+            getattr(self, "checkpoint_info", {}).get("upgrade_reroll_mode") == "adv_paid"
+        )
+        upgrade_reroll_q = (float(q_all[1]) + raw_meta_up) if use_adv_paid else raw_meta_up
 
         candidates: list[dict[str, Any]] = []
         for i, item in enumerate(parsed):
-            score = float(q_all[1 + i])
+            score = float(q_all[2 + i])
             candidates.append(
                 {"action": "pick", "index": int(item["index"]), "score": score}
             )
@@ -1331,8 +1345,18 @@ class PureRLPolicy:
                     else {"action": "pick", "index": -1, "explore": False, "score": 0.0}
                 )
                 continue
+            paid_state = copy.deepcopy(dict(build_state))
+            _new_g = max(0.0, gold - reroll_price)
+            paid_state["gold"] = (
+                int(_new_g)
+                if isinstance(build_state.get("gold", 0), int)
+                and not isinstance(build_state.get("gold", 0), bool)
+                and float(_new_g).is_integer()
+                else float(_new_g)
+            )
             base_idx = len(all_states)
             all_states.append(build_state)
+            all_states.append(paid_state)
             for item in parsed:
                 all_states.append(
                     apply_effects_to_state(build_state, item["offer"].get("effects"))
@@ -1370,6 +1394,9 @@ class PureRLPolicy:
                 .cpu()
                 .numpy()
             )
+            use_adv_paid = (
+                getattr(self, "checkpoint_info", {}).get("upgrade_reroll_mode") == "adv_paid"
+            )
             for info in pending:
                 parsed = info["parsed"]
                 base_idx = info["base_idx"]
@@ -1377,16 +1404,18 @@ class PureRLPolicy:
                     {
                         "action": "pick",
                         "index": int(item["index"]),
-                        "score": float(q_all[base_idx + 1 + i]),
+                        "score": float(q_all[base_idx + 2 + i]),
                     }
                     for i, item in enumerate(parsed)
                 ]
                 if info["reroll_allowed"]:
+                    raw_meta_up = float(meta_q_all[info["meta_pos"], 2])
+                    rr_score = (float(q_all[base_idx + 1]) + raw_meta_up) if use_adv_paid else raw_meta_up
                     candidates.append(
                         {
                             "action": "reroll",
                             "index": -1,
-                            "score": float(meta_q_all[info["meta_pos"], 2]),
+                            "score": rr_score,
                         }
                     )
                 scores = [c["score"] for c in candidates]

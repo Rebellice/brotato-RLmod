@@ -21,7 +21,7 @@ import torch
 from .catalog import HextechCatalog
 from .rl_dataset import LOCK_FEAT_DIM, META_FEAT_DIM, load_rl_transitions
 
-CACHE_SCHEMA_VER = 1
+CACHE_SCHEMA_VER = 2
 DEFAULT_CHUNK_FILES = 250
 
 

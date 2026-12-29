@@ -1553,6 +1553,7 @@ class TestAsyncPipelineAndEnsemble(unittest.TestCase):
             self.assertIn(hex_res["action"], ("pick", "reroll"))
 
     def test_3_hot_reload_policy_and_arch_upgrade(self):
+        from brotato_ml.models.rl_agent_net import META_FEAT_DIM
         catalog = _STATE["catalog"]
         with tempfile.TemporaryDirectory() as tmp:
             tmp_p = Path(tmp)
@@ -1629,6 +1630,7 @@ class TestAsyncPipelineAndEnsemble(unittest.TestCase):
             torch.save(
                 {
                     "checkpoint_version": 2,
+                    "upgrade_reroll_mode": "adv_paid",
                     "ensemble_size": 2,
                     "model_state_dict": nets[0].state_dict(),
                     "ensemble_state_dicts": [n.state_dict() for n in nets],
@@ -1996,10 +1998,10 @@ class TestAsyncPipelineAndEnsemble(unittest.TestCase):
         # q_min is depressed to 0.9, while symmetric q_twin_mean is 1.1.
         # Symmetric scoring must compare meta_mean(1.0) vs q_twin_mean(1.1) -> PICK (not reroll!).
         fake_outs = {
-            "state_h": torch.zeros(2, 32),
-            "q_min": torch.tensor([0.9, 0.9]),
-            "q_twin_mean": torch.tensor([1.1, 1.1]),
-            "member_state_h": [torch.zeros(2, 32), torch.zeros(2, 32)],
+            "state_h": torch.zeros(3, 32),
+            "q_min": torch.tensor([0.9, 0.85, 0.9]),
+            "q_twin_mean": torch.tensor([1.0, 0.95, 1.1]),
+            "member_state_h": [torch.zeros(3, 32), torch.zeros(3, 32)],
             "_models": [m1, m2],
             "_ucb_beta": 0.50,
         }
@@ -2012,10 +2014,10 @@ class TestAsyncPipelineAndEnsemble(unittest.TestCase):
              mock.patch.object(m2, "score_meta_action", return_value=meta_calls[1]):
             r_single = policy.decide_upgrade(req)
         fake_batch_outs = {
-            "state_h": torch.zeros(4, 32),
-            "q_min": torch.tensor([0.9, 0.9, 0.9, 0.9]),
-            "q_twin_mean": torch.tensor([1.1, 1.1, 1.1, 1.1]),
-            "member_state_h": [torch.zeros(4, 32), torch.zeros(4, 32)],
+            "state_h": torch.zeros(6, 32),
+            "q_min": torch.tensor([0.9, 0.85, 0.9, 0.9, 0.85, 0.9]),
+            "q_twin_mean": torch.tensor([1.0, 0.95, 1.1, 1.0, 0.95, 1.1]),
+            "member_state_h": [torch.zeros(6, 32), torch.zeros(6, 32)],
             "_models": [m1, m2],
             "_ucb_beta": 0.50,
         }
@@ -2128,11 +2130,44 @@ class TestAsyncPipelineAndEnsemble(unittest.TestCase):
             "reroll_price": 1, "rerolls_used": 0,
             "offers": [{"index": 0, "id": "upgrade_armor_1", "tier": 0, "can_pick": True, "effects": [["stat_armor", 1]]}],
         }
-        fake_outs = {"state_h": torch.zeros(2, 32), "q_min": torch.tensor([0.0, 0.1])}
+        fake_outs = {"state_h": torch.zeros(3, 32), "q_min": torch.tensor([0.0, 0.0, 0.1])}
         with mock.patch.object(policy, "_forward_states", return_value=fake_outs), \
              mock.patch.object(net, "score_meta_action", return_value=torch.tensor([[0.0, 0.0, 99.0, 0.0]])):
             r_no_rr = policy.decide_upgrade(req)
         self.assertEqual(r_no_rr["action"], "pick")
+
+        # Verify adv_paid upgrade_reroll scoring (Q_sym(paid) + A_up_rr) and row-2 migration reset.
+        policy.allow_upgrade_reroll = True
+        policy.checkpoint_info = {"upgrade_reroll_mode": "adv_paid"}
+        fake_adv_outs = {
+            "state_h": torch.zeros(3, 32),
+            "q_min": torch.tensor([1.0, 0.80, 0.90]),
+            "q_twin_mean": torch.tensor([1.0, 0.80, 0.90]),
+        }
+        # paid_q=0.80, adv=+0.05 -> reroll=0.85 < pick=0.90 -> MUST pick
+        with mock.patch.object(policy, "_forward_states", return_value=fake_adv_outs), \
+             mock.patch.object(net, "score_meta_action", return_value=torch.tensor([[0.0, 0.0, 0.05, 0.0]])):
+            self.assertEqual(policy.decide_upgrade(req)["action"], "pick")
+        # paid_q=0.80, adv=+0.15 -> reroll=0.95 > pick=0.90 -> MUST reroll
+        with mock.patch.object(policy, "_forward_states", return_value=fake_adv_outs), \
+             mock.patch.object(net, "score_meta_action", return_value=torch.tensor([[0.0, 0.0, 0.15, 0.0]])):
+            r_adv = policy.decide_upgrade(req)
+            self.assertEqual(r_adv["action"], "reroll")
+            self.assertAlmostEqual(r_adv["score"], 0.95, places=5)
+
+        # Verify row-2 zero reset preserves rows 0, 1, 3 identically.
+        old_net = BuildRLNet(catalog.num_augments, feat_dim=catalog.feat_dim, d_model=32, n_layers=1, n_heads=4, meta_feat_dim=9)
+        with torch.no_grad():
+            old_net.meta_mlp[-1].weight.fill_(0.5)
+            old_net.meta_mlp[-1].bias.fill_(0.25)
+        new_net = BuildRLNet(catalog.num_augments, feat_dim=catalog.feat_dim, d_model=32, n_layers=1, n_heads=4, meta_feat_dim=9)
+        kw = {"num_augments": catalog.num_augments, "feat_dim": catalog.feat_dim, "d_model": 32, "n_layers": 1, "n_heads": 4, "meta_feat_dim": 9}
+        ok = train_rl._load_init_state({"model_kwargs": kw, "model_state_dict": old_net.state_dict(), "upgrade_reroll_mode": "abs_q"}, new_net, kw, 0)
+        self.assertTrue(ok)
+        self.assertAlmostEqual(float(new_net.meta_mlp[-1].bias[2].item()), 0.0, places=6)
+        self.assertAlmostEqual(float(new_net.meta_mlp[-1].weight[2].abs().sum().item()), 0.0, places=6)
+        for keep_row in (0, 1, 3):
+            self.assertAlmostEqual(float(new_net.meta_mlp[-1].bias[keep_row].item()), 0.25, places=6)
 
 
 if __name__ == "__main__":

@@ -550,6 +550,26 @@ def _load_init_state(
                     f"{tuple(src_w.shape)} -> {tuple(padded.shape)} (lossless warm-start)",
                     flush=True,
                 )
+        # Reset upgrade_reroll output row (index 2) when migrating from legacy abs_q
+        # checkpoints to zero-centered adv_paid advantage semantics so it starts at 0.
+        if str(init_ckpt.get("upgrade_reroll_mode", "abs_q")) != "adv_paid":
+            if hasattr(model, "meta_mlp") and isinstance(model.meta_mlp[-1], torch.nn.Linear):
+                last_idx = len(model.meta_mlp) - 1
+                w_key = f"meta_mlp.{last_idx}.weight"
+                b_key = f"meta_mlp.{last_idx}.bias"
+                if w_key in sd and isinstance(sd[w_key], torch.Tensor) and sd[w_key].shape[0] > 2:
+                    w_clone = sd[w_key].clone()
+                    w_clone[2].zero_()
+                    sd[w_key] = w_clone
+                if b_key in sd and isinstance(sd[b_key], torch.Tensor) and sd[b_key].shape[0] > 2:
+                    b_clone = sd[b_key].clone()
+                    b_clone[2].zero_()
+                    sd[b_key] = b_clone
+                print(
+                    f"[train_rl] member {member_idx + 1} zeroed meta_mlp[{last_idx}] row 2 "
+                    f"(upgrade_reroll abs_q -> adv_paid migration)",
+                    flush=True,
+                )
         model.load_state_dict(sd, strict=False)
         return True
     except Exception as exc:
@@ -1099,6 +1119,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
             )
         best_payload = {
             "checkpoint_version": 2,
+        "upgrade_reroll_mode": "adv_paid",
             "ensemble_size": int(ensemble_size),
             "model_state_dict": members[best_member_idx]["best_sd"],
             "ensemble_state_dicts": [m["best_sd"] for m in members],
@@ -1204,6 +1225,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
         "dropout": float(args.dropout),
         "d_model": int(model_kwargs["d_model"]),
         "meta_feat_dim": int(META_FEAT_DIM),
+        "upgrade_reroll_mode": "adv_paid",
         "seed": seed,
         "num_train_samples": num_train,
         "num_val_samples": num_val,

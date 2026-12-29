@@ -554,6 +554,8 @@ def _ckpt_arch_mismatch(ckpt_path: Path, args: argparse.Namespace) -> bool:
 
         if int(kw.get("meta_feat_dim", 8)) != int(META_FEAT_DIM):
             return True
+        if str(ckpt.get("upgrade_reroll_mode", "abs_q")) != "adv_paid":
+            return True
         ens_list = ckpt.get("ensemble_state_dicts")
         cur_ens = len(ens_list) if isinstance(ens_list, list) else 1
         if cur_ens != max(1, int(getattr(args, "ensemble_size", 1))):

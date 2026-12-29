@@ -432,19 +432,27 @@ def compute_iql_loss(
     meta_q = model.score_meta_action(out_s["state_h"], meta_feats)
     selected = meta_q.gather(1, meta_idx.unsqueeze(1)).squeeze(1)
 
-    def _head_smooth_l1(act_id: int, min_denom: float = 1.0) -> torch.Tensor:
+    def _head_smooth_l1(act_id: int, min_denom: float = 1.0, target_override: torch.Tensor | None = None) -> torch.Tensor:
         m = (action_type == act_id).to(dtype=selected.dtype)
         if sw is not None:
             m = m * sw.to(dtype=selected.dtype).clamp_min(0.0)
-        per_el = F.smooth_l1_loss(selected, q_target, reduction="none")
+        tgt = q_target if target_override is None else target_override
+        per_el = F.smooth_l1_loss(selected, tgt, reduction="none")
         return (per_el * m).sum() / m.sum().clamp_min(min_denom)
+
+    # Train upgrade_reroll (action_type == 3) as a zero-centered residual advantage
+    # over the paid afterstate Q(s_{gold - reroll_price}) so inference computes:
+    #   score(reroll) = Q_sym(s_{gold - price}) + A_up_rr(s, meta_feats)
+    # This eliminates cross-head scale drift and survivor bias (mirrors hextech_reroll).
+    q_paid_target = (0.5 * (t_a["q1"] + t_a["q2"])).detach()
+    up_rr_adv_target = q_target - q_paid_target
 
     # Keep small-sample damping on sparse upgrade_reroll (action_type == 3).
     # Divide by 3.0 to preserve the original meta_loss scale relative to v/q/rank.
     meta_loss = (
         _head_smooth_l1(1, 1.0)
         + _head_smooth_l1(2, 1.0)
-        + _head_smooth_l1(3, 16.0)
+        + _head_smooth_l1(3, 16.0, target_override=up_rr_adv_target)
     ) / 3.0
 
     hex_mask = action_type == 4

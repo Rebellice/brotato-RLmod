@@ -672,7 +672,15 @@ def load_rl_transitions(
                     action_type = 0
                 elif action == "reroll":
                     upgrade_rerolls_used += 1
-                    afterstate = state_before
+                    _rr_price = max(0.0, _finite(request.get("reroll_price", 0.0), 0.0))
+                    paid_state = copy.deepcopy(dict(state_before))
+                    _old_g = state_before.get("gold", 0)
+                    _new_g = max(0.0, _finite(_old_g, 0.0) - _rr_price)
+                    if isinstance(_old_g, int) and not isinstance(_old_g, bool) and float(_new_g).is_integer():
+                        paid_state["gold"] = int(_new_g)
+                    else:
+                        paid_state["gold"] = float(_new_g)
+                    afterstate = paid_state
                     action_type = 3
                 else:
                     upgrade_rerolls_used = 0
