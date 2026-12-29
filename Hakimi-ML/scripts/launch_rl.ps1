@@ -1,6 +1,7 @@
 ﻿param(
     [string]$Preset = '',
-    [switch]$DryRun
+    [switch]$DryRun,
+    [switch]$CLI
 )
 
 $ErrorActionPreference = 'Stop'
@@ -10,6 +11,13 @@ $env:PYTHONUTF8 = '1'
 $env:PYTHONIOENCODING = 'utf-8'
 
 $MLRoot = 'C:\XboxGames\Brotato\mods-src\Hakimi-ML'
+$GuiScript = Join-Path $MLRoot 'scripts\launcher_gui.py'
+if ((-not $CLI) -and (-not $DryRun) -and [string]::IsNullOrWhiteSpace($Preset) -and (Test-Path $GuiScript)) {
+    $pyw = (Get-Command pythonw.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+    $launcherExe = if ($pyw) { $pyw } else { (Get-Command python.exe -ErrorAction Stop | Select-Object -First 1).Source }
+    Start-Process -FilePath $launcherExe -ArgumentList @($GuiScript) -WorkingDirectory $MLRoot
+    exit 0
+}
 $ExePath = 'C:\XboxGames\Brotato\Brotato.exe'
 $RuntimeCfg = Join-Path $MLRoot 'runtime_config.json'
 $NoTexPck = Join-Path $MLRoot 'no_textures.pck'
