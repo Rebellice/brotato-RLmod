@@ -329,19 +329,26 @@ async def _watchdog_loop(
         await asyncio.sleep(interval)
         now = time.time()
         if workers_procs is not None:
-            for idx, proc in enumerate(list(workers_procs)):
-                if proc is not None and proc.poll() is not None:
+            crashed_indices = [
+                idx for idx, proc in enumerate(list(workers_procs))
+                if proc is not None and proc.poll() is not None
+            ]
+            if crashed_indices:
+                for idx in crashed_indices:
                     print(
-                        f"[watchdog] worker {idx} exited unexpectedly (code={proc.poll()}); "
+                        f"[watchdog] worker {idx} exited unexpectedly (code={workers_procs[idx].poll()}); "
                         "respawning in 1.0s",
                         flush=True,
                     )
-                    await asyncio.sleep(1.0)
+                await asyncio.sleep(1.0)
+                for idx in crashed_indices:
                     if spawn_worker is not None and idx < len(workers_procs):
                         workers_procs[idx] = spawn_worker(idx)
                         worker_spawn_ts[idx] = time.time()
                         if hasattr(server, "worker_activity"):
                             server.worker_activity.pop(idx, None)
+            for idx, proc in enumerate(list(workers_procs)):
+                if idx in crashed_indices:
                     continue
                 if per_worker_limit > 0.0 and spawn_worker is not None and proc is not None:
                     w_act = getattr(server, "worker_activity", None)
@@ -381,7 +388,7 @@ async def _watchdog_loop(
                 flush=True,
             )
             if restart_workers is not None:
-                restart_workers()
+                await asyncio.to_thread(restart_workers)
                 if workers_procs is not None:
                     now_r = time.time()
                     for idx in range(len(workers_procs)):

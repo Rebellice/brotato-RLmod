@@ -23,6 +23,7 @@ import argparse
 import os
 import sys
 import time
+import zlib
 from pathlib import Path
 
 import torch
@@ -84,7 +85,7 @@ def fit_dr_head(args: argparse.Namespace) -> None:
 
     cache_dir = _resolve_repo_path(args.cache_dir)
     episodes_dirs = [_resolve_repo_path(d) for d in args.episodes_dirs]
-    real_data, n_real, _, stats, _, _ = load_or_update_cached_store(
+    real_data, n_real, real_rids, stats, _, _ = load_or_update_cached_store(
         episodes_dirs=episodes_dirs,
         cache_dir=cache_dir,
         catalog=catalog,
@@ -94,6 +95,7 @@ def fit_dr_head(args: argparse.Namespace) -> None:
         prefer_gpu_store=False,
         max_recent_runs=int(args.max_recent_runs),
     )
+    all_rids: list[str] = list(real_rids)
     parts: list[tuple[dict, int]] = [(real_data, n_real)]
     if args.extra_dirs:
         extra_samples, extra_stats = load_rl_transitions(
@@ -108,6 +110,10 @@ def fit_dr_head(args: argparse.Namespace) -> None:
             flush=True,
         )
         if extra_samples:
+            all_rids.extend(
+                str(s.get("run_id") if s.get("run_id") is not None else (s.get("meta") or {}).get("run_id", "unknown"))
+                for s in extra_samples
+            )
             ex_store = CompactRLTensorStore.from_samples(extra_samples, device=torch.device("cpu"))
             parts.append((ex_store.data, ex_store.num_samples))
 
@@ -118,13 +124,33 @@ def fit_dr_head(args: argparse.Namespace) -> None:
     act_all = data["action_type"].long()
     mf_all = data["meta_feats"].float()
     rr_idx = torch.nonzero(act_all == 3, as_tuple=False).squeeze(1)
-    if args.pk_scope == "all_act0":
+    if args.pk_scope == "upgrade_only":
+        # Upgrade-panel picks always populate meta_feats[:, 7] (max_tier) OR can include tier-0-only
+        # offers whose wave matches an upgrade decision. Prefer upgrade_nonzero_tier when rich,
+        # falling back to all_act0 only if too sparse.
+        pk_cand = torch.nonzero((act_all == 0) & (mf_all[:, 7] > 0), as_tuple=False).squeeze(1)
+        if pk_cand.numel() >= 128:
+            pk_idx = pk_cand
+            effective_scope = "upgrade_nonzero_tier"
+        else:
+            pk_idx = torch.nonzero(act_all == 0, as_tuple=False).squeeze(1)
+            effective_scope = "all_act0_fallback"
+    elif args.pk_scope == "all_act0":
         pk_idx = torch.nonzero(act_all == 0, as_tuple=False).squeeze(1)
+        effective_scope = "all_act0"
     else:
         pk_idx = torch.nonzero((act_all == 0) & (mf_all[:, 7] > 0), as_tuple=False).squeeze(1)
+        effective_scope = "upgrade_nonzero_tier"
     if rr_idx.numel() < 16 or pk_idx.numel() < 16:
         raise ValueError(f"Insufficient decide_upgrade transitions: RR={rr_idx.numel()}, PK={pk_idx.numel()}")
-    print(f"[fit_dr] scope={args.pk_scope} counts: RR={rr_idx.numel()}, PK={pk_idx.numel()}", flush=True)
+    print(f"[fit_dr] scope={effective_scope} counts: RR={rr_idx.numel()}, PK={pk_idx.numel()}", flush=True)
+
+    # Precompute deterministic run-level holdout mask on rr_idx to prevent run_id leakage in CV.
+    rr_rids = [all_rids[i] if i < len(all_rids) else "unknown" for i in rr_idx.detach().cpu().tolist()]
+    rr_hashes = [
+        (zlib.crc32(f"{int(args.seed)}:{rid}".encode("utf-8")) & 0xFFFFFFFF) % 100
+        for rid in rr_rids
+    ]
 
     store = CompactRLTensorStore(data, total_n, device)
     rr_view = IndexedBatchView(store, rr_idx)
@@ -144,6 +170,8 @@ def fit_dr_head(args: argparse.Namespace) -> None:
     new_sds = []
     fit_corrs: list[float] = []
     b_up_globals: list[float] = []
+    chosen_lams: list[float] = []
+    split_modes: list[str] = []
     for mi, sd in enumerate(sds):
         model = BuildRLNet(**model_kwargs).to(device)
         model.load_state_dict(sd)
@@ -170,10 +198,17 @@ def fit_dr_head(args: argparse.Namespace) -> None:
 
         with torch.no_grad():
             z_rr = model.meta_mlp[:-1](torch.cat([rr_h, rr_mf], dim=-1))
-            g = torch.Generator(device=device).manual_seed(int(args.seed) + mi)
-            perm = torch.randperm(z_rr.shape[0], generator=g, device=device)
-            n_va = max(1, int(z_rr.shape[0] * 0.15))
-            va_i, tr_i = perm[:n_va], perm[n_va:]
+            va_mask = torch.tensor([(h + mi * 17) % 100 < 20 for h in rr_hashes], device=device, dtype=torch.bool)
+            if int(va_mask.sum().item()) < 8 or int((~va_mask).sum().item()) < 8:
+                g = torch.Generator(device=device).manual_seed(int(args.seed) + mi)
+                perm = torch.randperm(z_rr.shape[0], generator=g, device=device)
+                n_va = max(1, int(z_rr.shape[0] * 0.20))
+                va_i, tr_i = perm[:n_va], perm[n_va:]
+                split_mode = "transition_fallback"
+            else:
+                va_i = torch.nonzero(va_mask, as_tuple=False).squeeze(1)
+                tr_i = torch.nonzero(~va_mask, as_tuple=False).squeeze(1)
+                split_mode = "run_id"
             X_tr = torch.cat([z_rr[tr_i], torch.ones((tr_i.numel(), 1), device=device)], dim=-1)
             y_tr = rr_tgt_dr[tr_i]
             X_va = torch.cat([z_rr[va_i], torch.ones((va_i.numel(), 1), device=device)], dim=-1)
@@ -196,14 +231,29 @@ def fit_dr_head(args: argparse.Namespace) -> None:
                 if pred_va.std() > 1e-7
                 else 0.0
             )
+            # Zero out row 2 when out-of-sample correlation is non-positive so
+            # the head cannot inject a runaway constant positive reroll bias.
+            guard_note = ""
+            if corr <= 0.0:
+                w_final = torch.zeros_like(w_final)
+                guard_note = " [ZEROED: corr<=0]"
+            used_col = rr_mf[:, 2] * 15.0
+            u_multi = used_col >= 1.5
+            u_zero = used_col < 0.5
+            pred_all = X_all @ w_final
+            m0 = float(pred_all[u_zero].mean().item()) if bool(u_zero.any()) else 0.0
+            mm = float(pred_all[u_multi].mean().item()) if bool(u_multi.any()) else 0.0
             print(
-                f"[fit_dr m={mi + 1}/{len(sds)}] b_up={global_b.item():+.4f} "
+                f"[fit_dr m={mi + 1}/{len(sds)}] split={split_mode} b_up={global_b.item():+.4f} "
                 f"lam={best_lam:.0f} val_mse={best_mse:.4f} corr={corr:+.4f} "
-                f"mean={float((X_all @ w_final).mean()):+.4f} sd={float((X_all @ w_final).std()):.4f}",
+                f"mean={float(pred_all.mean()):+.4f} sd={float(pred_all.std()):.4f} "
+                f"(u0={m0:+.4f}, u2+={mm:+.4f}){guard_note}",
                 flush=True,
             )
             fit_corrs.append(float(corr))
             b_up_globals.append(float(global_b.item()))
+            chosen_lams.append(float(best_lam))
+            split_modes.append(split_mode)
             model.meta_mlp[-1].weight.data[2].copy_(w_final[:-1])
             model.meta_mlp[-1].bias.data[2].copy_(w_final[-1])
             new_sds.append({k: v.detach().cpu().clone() for k, v in model.state_dict().items()})
@@ -214,13 +264,15 @@ def fit_dr_head(args: argparse.Namespace) -> None:
     payload["upgrade_reroll_mode"] = "adv_paid"
     payload["dr_fit_info"] = {
         "fitted_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "split_modes": split_modes,
         "wave_scale": float(LOW_HP_WAVE_THRESHOLD),
-        "pk_scope": str(args.pk_scope),
+        "pk_scope": str(effective_scope),
         "max_recent_runs": int(args.max_recent_runs),
         "cached_runs": int(stats.get("runs", 0)),
         "rr_count": int(rr_idx.numel()),
         "pk_count": int(pk_idx.numel()),
         "b_up_globals": b_up_globals,
+        "chosen_lams": chosen_lams,
         "val_corrs": fit_corrs,
     }
     member_vals = ckpt.get("member_val_losses")
@@ -246,12 +298,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--extra-dirs", nargs="*", default=[])
     p.add_argument("--cache-dir", default="checkpoints_rl/rl_cache")
     p.add_argument("--max-recent-runs", type=int, default=1800)
-    p.add_argument("--pk-scope", choices=["all_act0", "upgrade_nonzero_tier"], default="all_act0",
-                   help="Control-variate baseline scope (all_act0 includes tier-0-only upgrades)")
+    p.add_argument("--pk-scope", choices=["upgrade_only", "all_act0", "upgrade_nonzero_tier"], default="upgrade_only",
+                   help="Control-variate baseline scope (upgrade_only avoids shop_buy residual contamination)")
     p.add_argument("--target-danger", type=int, default=6)
     p.add_argument("--gamma", type=float, default=WAVE_REWARD_GAMMA)
     p.add_argument("--eb-shrinkage", type=float, default=50.0)
-    p.add_argument("--lam-grid", default="10,50,200,1000,5000,20000")
+    p.add_argument("--lam-grid", default="100,300,1000,3000,10000,30000,100000")
     p.add_argument("--seed", type=int, default=200)
     p.add_argument("--device", default="auto")
     return p

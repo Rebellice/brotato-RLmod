@@ -331,6 +331,85 @@ _ITEM_TAG_PATTERNS: dict[str, re.Pattern[str]] = {
     "reroll": re.compile(r"reroll|dice", re.IGNORECASE),
 }
 
+# Authoritative engine -> canonical BuildState["stats"] key mapping
+# (mirrors Hakimi-AutoCombat/ml/state_serializer.gd engine_key_map).
+CANONICAL_STAT_ALIASES: dict[str, str] = {
+    "stat_percent_damage": "stat_damage",
+    "stat_hp_regeneration": "stat_hp_regen",
+    "items_price": "stat_items_price",
+    "pickup_range": "stat_pickup_range",
+    "xp_gain": "stat_xp_gain",
+}
+
+
+def canonical_stat_key(stat_name: str) -> str:
+    """Normalize raw Brotato engine effect keys to canonical ``BuildState['stats']`` keys."""
+    key = str(stat_name or "").strip()
+    return CANONICAL_STAT_ALIASES.get(key, key)
+
+
+_EFFECT_KEY_TO_TAGS: dict[str, tuple[str, ...]] = {
+    "stat_max_hp": ("max_hp",),
+    "stat_hp_regen": ("hp_regen", "heal"),
+    "stat_lifesteal": ("lifesteal", "heal"),
+    "stat_damage": ("damage",),
+    "stat_melee_damage": ("melee", "damage"),
+    "stat_ranged_damage": ("ranged", "damage"),
+    "stat_elemental_damage": ("elemental", "damage"),
+    "stat_attack_speed": ("attack_speed",),
+    "stat_crit_chance": ("crit",),
+    "stat_engineering": ("engineering",),
+    "stat_range": ("range",),
+    "stat_armor": ("armor",),
+    "stat_dodge": ("dodge",),
+    "stat_speed": ("speed",),
+    "stat_luck": ("luck",),
+    "stat_harvesting": ("harvesting", "economy"),
+    "stat_xp_gain": ("xp",),
+    "stat_pickup_range": ("pickup",),
+    "stat_items_price": ("economy",),
+    "burn_chance": ("elemental",),
+    "burning_spread": ("elemental",),
+    "burning_cooldown_reduction": ("elemental",),
+    "explosion_size": ("explosion_size",),
+    "explosion_damage": ("explosion_size", "damage"),
+    "piercing": ("pierce",),
+    "piercing_damage": ("pierce",),
+    "bounce": ("bounce",),
+    "bounce_damage": ("bounce",),
+    "consumable_heal": ("consumable", "heal"),
+    "consumable_heal_over_time": ("consumable", "heal"),
+    "heal_when_pickup_gold": ("heal", "economy"),
+    "gold_on_crit_kill": ("economy", "crit"),
+    "instant_gold_attracting": ("pickup", "economy"),
+    "extra_loot_aliens": ("economy",),
+    "extra_loot_aliens_next_wave": ("economy",),
+    "fossil_count": ("tree",),
+    "trees": ("tree",),
+    "structure_range": ("turret", "range"),
+    "structure_attack_speed": ("turret", "attack_speed"),
+    "free_rerolls": ("reroll",),
+    "reroll_price": ("reroll", "economy"),
+    "recycling_gains": ("economy",),
+    "discount": ("economy",),
+    "number_of_enemies": ("damage",),
+}
+
+
+@lru_cache(maxsize=1)
+def _load_item_effects_db() -> dict[str, dict[str, int]]:
+    import json
+    from pathlib import Path
+
+    db_path = Path(__file__).resolve().parent.parent / "data" / "item_effects_db.json"
+    if not db_path.exists():
+        return {}
+    try:
+        raw = json.loads(db_path.read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else {}
+    except Exception:
+        return {}
+
 assert len(CHAR_MECH_NAMES) == CHAR_MECH_DIM
 assert len(STATS_FEATURE_NAMES) == STATS_FEAT_DIM
 assert len(CONTEXT_FEATURE_NAMES) == CONTEXT_DIM
@@ -451,8 +530,12 @@ def estimate_weapon_dps(weapon: Mapping[str, Any], stats: Mapping[str, Any]) -> 
 
     damage_mult = max(0.05, 1.0 + _stat(stats, "stat_damage") / 100.0)
     scaling_mult = 1.0
+    level_val = _as_float(stats.get("stat_levels", 0.0), 0.0)
     for stat_name, factor in _weapon_scaling_pairs(weapon):
-        scaling_mult += factor * (_stat(stats, stat_name) / 100.0)
+        if stat_name == "stat_levels":
+            scaling_mult += factor * (level_val / 20.0)
+        else:
+            scaling_mult += factor * (_stat(stats, stat_name) / 100.0)
     scaling_mult = max(0.05, scaling_mult)
 
     attack_speed_mult = max(0.2, 1.0 + _stat(stats, "stat_attack_speed") / 100.0)
@@ -591,10 +674,14 @@ def _weapon_features(state: Mapping[str, Any]) -> tuple[np.ndarray, np.ndarray]:
     weapons = state.get("weapons") if isinstance(state.get("weapons"), list) else []
 
     copy_counts: dict[str, int] = {}
+    set_counts: dict[str, int] = {}
     for weapon in weapons:
         if isinstance(weapon, Mapping):
             weapon_id = str(weapon.get("weapon_id") or weapon.get("my_id") or "")
             copy_counts[weapon_id] = copy_counts.get(weapon_id, 0) + 1
+            sets_w = weapon.get("sets") if isinstance(weapon.get("sets"), list) else []
+            for sname in set(str(s) for s in sets_w if s):
+                set_counts[sname] = set_counts.get(sname, 0) + 1
 
     for idx, weapon in enumerate(weapons[:MAX_WEAPONS]):
         if not isinstance(weapon, Mapping):
@@ -649,7 +736,8 @@ def _weapon_features(state: Mapping[str, Any]) -> tuple[np.ndarray, np.ndarray]:
         row[17] = float(np.clip(copy_count / 3.0, 0.0, 1.0))
         sets = weapon.get("sets") if isinstance(weapon.get("sets"), list) else []
         row[18] = 1.0 if sets else 0.0
-        row[19] = float(np.clip(len(sets) / 4.0, 0.0, 1.0))
+        team_set_max = max((set_counts.get(str(s), 1) for s in sets if s), default=0)
+        row[19] = float(np.clip(team_set_max / 6.0, 0.0, 1.0))
         mask[idx] = 1.0
 
     return feats, mask
@@ -667,8 +755,10 @@ def _hextech_features(
     for item in hextech:
         if cursor >= MAX_HEXTECH:
             break
+        stacks = 1
         if isinstance(item, Mapping):
             aug_id = str(item.get("id", ""))
+            stacks = max(1, _as_int(item.get("stacks", 1), 1))
         elif isinstance(item, str):
             aug_id = item
         else:
@@ -681,7 +771,11 @@ def _hextech_features(
             # Zero feature vector for unknown augment; mask still marks held slot.
         else:
             ids[cursor] = idx + HEXTECH_ID_OFFSET
-            feats[cursor] = catalog.get_feat(aug_id)
+            feat_vec = catalog.get_feat(aug_id)
+            if stacks > 1:
+                scale = float(1.0 + 0.25 * math.log1p(stacks - 1))
+                feat_vec = np.clip(feat_vec * scale, -4.0, 4.0).astype(np.float32)
+            feats[cursor] = feat_vec
         mask[cursor] = 1.0
         cursor += 1
     return ids, feats, mask
@@ -692,14 +786,28 @@ def _item_tags(state: Mapping[str, Any]) -> np.ndarray:
     items = state.get("items") if isinstance(state.get("items"), Mapping) else {}
     totals = {name: 0.0 for name in ITEM_TAG_NAMES}
 
+    items_db = _load_item_effects_db()
     for raw_item_id, raw_count in items.items():
         item_id = str(raw_item_id)
         count = max(0.0, _as_float(raw_count, 0.0))
         if count <= 0.0:
             continue
+        matched_tags: set[str] = set()
         for tag, pattern in _ITEM_TAG_PATTERNS.items():
             if pattern.search(item_id):
-                totals[tag] += count
+                matched_tags.add(tag)
+        eff_map = items_db.get(item_id)
+        if isinstance(eff_map, Mapping):
+            for raw_ek, raw_sign in eff_map.items():
+                if raw_ek == "stat_curse":
+                    continue
+                if _as_float(raw_sign, 0.0) <= 0.0:
+                    continue
+                ek = canonical_stat_key(raw_ek)
+                for tag in _EFFECT_KEY_TO_TAGS.get(ek, ()):
+                    matched_tags.add(tag)
+        for tag in matched_tags:
+            totals[tag] += count
 
     for idx, tag in enumerate(ITEM_TAG_NAMES):
         if tag == "unique_count":
@@ -805,7 +913,7 @@ def _apply_effects(state: dict[str, Any], effects: Any) -> None:
     for effect in effects:
         if not isinstance(effect, (list, tuple)) or len(effect) < 2:
             continue
-        stat_name = str(effect[0])
+        stat_name = canonical_stat_key(str(effect[0]))
         delta = _as_float(effect[1], 0.0)
         if delta == 0.0:
             continue
@@ -851,33 +959,41 @@ def _make_weapon_from_offer(offer: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _combine_three_of_a_kind(weapons: list[Any]) -> list[Any]:
-    """Combine every 3 identical ``(weapon_id, tier)`` weapons into one tier+1 weapon."""
+def _combine_weapon_on_buy(
+    weapons: list[Any],
+    new_weapon: dict[str, Any],
+    *,
+    weapon_slots: int = 6,
+    would_combine: bool | None = None,
+) -> list[Any]:
+    """Apply Brotato's real shop buy combine rule (2-to-1 when slots full or would_combine=True).
+
+    Empirical ground truth across 2,782 real shop weapon buys:
+    - full slots + matching (weapon_id, tier) -> 1,211/1,211 combined 2-to-1 (delta count = 0)
+    - non-full slots -> 1,571/1,571 appended directly without combining (0 instances of 3-to-1)
+    """
     result = list(weapons)
-    while True:
-        groups: dict[tuple[str, int], list[int]] = {}
+    new_id = str(new_weapon.get("weapon_id") or new_weapon.get("my_id") or "")
+    new_tier = max(0, min(3, _as_int(new_weapon.get("tier", 0), 0)))
+    should_try = bool(would_combine) if would_combine is not None else (len(result) >= max(1, int(weapon_slots)))
+    if should_try and new_tier < 3:
+        match_idx = -1
         for idx, weapon in enumerate(result):
             if not isinstance(weapon, Mapping):
                 continue
-            weapon_id = str(weapon.get("weapon_id") or weapon.get("my_id") or "")
-            tier = max(0, min(3, _as_int(weapon.get("tier", 0), 0)))
-            groups.setdefault((weapon_id, tier), []).append(idx)
-        combine_group: tuple[tuple[str, int], list[int]] | None = None
-        for key, indices in groups.items():
-            if len(indices) >= 3:
-                combine_group = (key, indices[:3])
+            w_id = str(weapon.get("weapon_id") or weapon.get("my_id") or "")
+            w_tier = max(0, min(3, _as_int(weapon.get("tier", 0), 0)))
+            if w_id == new_id and w_tier == new_tier:
+                match_idx = idx
                 break
-        if combine_group is None:
-            break
-
-        (weapon_id, tier), indices = combine_group
-        representative = copy.deepcopy(dict(result[indices[0]]))
-        new_tier = min(3, tier + 1)
-        representative["tier"] = new_tier
-        representative["my_id"] = f"{weapon_id}_{new_tier + 1}"
-        for idx in sorted(indices, reverse=True):
-            del result[idx]
-        result.append(representative)
+        if match_idx >= 0:
+            upgraded = copy.deepcopy(dict(result[match_idx]))
+            new_t = min(3, new_tier + 1)
+            upgraded["tier"] = new_t
+            upgraded["my_id"] = f"{new_id}_{new_t + 1}"
+            result[match_idx] = upgraded
+            return result
+    result.append(new_weapon)
     return result
 
 
@@ -906,8 +1022,15 @@ def apply_hypothetical_shop_offer(
             weapons = []
         else:
             weapons = list(weapons)
-        weapons.append(_make_weapon_from_offer(offer))
-        weapons = _combine_three_of_a_kind(weapons)
+        w_slots = max(1, _as_int(state.get("weapon_slots", 6), 6))
+        wc_raw = offer.get("would_combine")
+        wc_flag = bool(wc_raw) if wc_raw is not None else None
+        weapons = _combine_weapon_on_buy(
+            weapons,
+            _make_weapon_from_offer(offer),
+            weapon_slots=w_slots,
+            would_combine=wc_flag,
+        )
         state["weapons"] = weapons
     elif kind == "item" or offer_id.startswith("item_"):
         items = state.get("items")
@@ -943,7 +1066,7 @@ def apply_hypothetical_starting_weapon(
     weapon_entry = {
         "my_id": raw_id,
         "weapon_id": str(weapon_id),
-        "tier": max(0, min(3, _as_int(offer.get("tier", 1), 1))),
+        "tier": max(0, min(3, _as_int(offer.get("tier", 0), 0))),
         "type": str(offer.get("type", "") or ""),
         "sets": list(sets),
         "base_damage": _as_float(offer.get("base_damage", 0.0), 0.0),
@@ -971,6 +1094,7 @@ def apply_hypothetical_starting_weapon(
 
 __all__ = [
     "ARMOR_K",
+    "CANONICAL_STAT_ALIASES",
     "CHAR_MECH_DIM",
     "CHAR_MECH_NAMES",
     "CHAR_TO_IDX",
@@ -995,6 +1119,7 @@ __all__ = [
     "apply_hypothetical_hextech",
     "apply_hypothetical_shop_offer",
     "apply_hypothetical_starting_weapon",
+    "canonical_stat_key",
     "character_index",
     "character_mechanics",
     "encode_build_state",

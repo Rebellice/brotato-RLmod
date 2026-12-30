@@ -677,11 +677,13 @@ def _train_single_member(
         }
 
         # Epoch-0 real-validation regression guard when warm-starting.
+        best_core_loss = float("inf")
         if loaded:
             init_val_metrics = _evaluate(model, target_model, val_view, device, **eval_kwargs)
             init_val_loss = _safe_float(init_val_metrics.get("loss", float("inf")), float("inf"))
             if math.isfinite(init_val_loss):
                 best_val_loss = init_val_loss
+                best_core_loss = _safe_float(init_val_metrics["v_loss"] + init_val_metrics["q_loss"], float("inf"))
                 best_epoch = 0
                 best_metrics = dict(init_val_metrics)
                 best_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
@@ -801,7 +803,20 @@ def _train_single_member(
                 else f"[rl epoch {epoch}/{epochs}]"
             )
             ep_sec = time.perf_counter() - t_ep
-            mark = " *" if (val_loss < best_val_loss or best_sd is None) else ""
+            core_loss = _safe_float(
+                float(val_metrics.get("v_loss", 0.0)) + float(val_metrics.get("q_loss", 0.0)),
+                float("inf"),
+            )
+            is_improved = (
+                best_sd is None
+                or val_loss < best_val_loss
+                or (
+                    loaded
+                    and core_loss < best_core_loss - 5e-4
+                    and val_loss <= best_val_loss + 0.015
+                )
+            )
+            mark = " *" if is_improved else ""
             print(
                 f"{prefix} ({ep_sec:.1f}s) train_loss={train_metrics['loss']:.4f} "
                 f"val_loss={val_loss:.4f} val_v={val_metrics['v_loss']:.4f} "
@@ -830,8 +845,9 @@ def _train_single_member(
                 }
                 _atomic_torch_save(checkpoint_payload, latest_path)
 
-            if val_loss < best_val_loss or best_sd is None:
-                best_val_loss = val_loss
+            if is_improved:
+                best_val_loss = min(best_val_loss, val_loss)
+                best_core_loss = min(best_core_loss, core_loss)
                 best_epoch = epoch
                 best_metrics = dict(val_metrics)
                 best_sd = cpu_sd
@@ -1091,10 +1107,10 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                 else:
                     val_mask = fold_t == m_idx
                     if int(val_mask.sum().item()) == 0 or int(val_mask.sum().item()) >= n_real:
-                        fallback_rid = fold_fallback_map.get(m_idx, real_run_ids[m_idx % len(real_run_ids)])
-                        # Re-select single deterministic run ID via fold fallback (all real).
                         val_mask = torch.zeros_like(fold_t, dtype=torch.bool)
-                        val_mask[: min(1, n_real)] = True
+                        step = max(1, n_real // max(1, ensemble_size))
+                        s_i = (m_idx * step) % max(1, n_real)
+                        val_mask[s_i : min(n_real, s_i + max(1, n_real // max(2, ensemble_size)))] = True
                     train_mask = ~val_mask
                     val_idx = torch.nonzero(val_mask, as_tuple=False).squeeze(1)
                     train_idx = torch.nonzero(train_mask, as_tuple=False).squeeze(1)

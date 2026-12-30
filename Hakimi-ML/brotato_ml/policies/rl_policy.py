@@ -353,6 +353,8 @@ class PureRLPolicy:
         include_ucb: bool = True,
         return_std: bool = False,
     ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
+        with self._model_lock:
+            primary = self.model
         member_h = outputs.get("member_state_h")
         models = outputs.get("_models")
         if (
@@ -362,8 +364,8 @@ class PureRLPolicy:
             or len(member_h) != len(models)
         ):
             with torch.no_grad():
-                mf = meta_feats[..., : int(getattr(self.model, "meta_feat_dim", meta_feats.shape[-1]))]
-                mean_out = self.model.score_meta_action(outputs["state_h"][0:1], mf)
+                mf = meta_feats[..., : int(getattr(primary, "meta_feat_dim", meta_feats.shape[-1]))]
+                mean_out = primary.score_meta_action(outputs["state_h"][0:1], mf)
                 if return_std:
                     return mean_out, torch.zeros_like(mean_out)
                 return mean_out
@@ -394,6 +396,8 @@ class PureRLPolicy:
         item_slice_start: int,
         lock_feats_batch: torch.Tensor,
     ) -> torch.Tensor:
+        with self._model_lock:
+            primary = self.model
         member_h = outputs.get("member_state_h")
         models = outputs.get("_models")
         n_items = int(lock_feats_batch.shape[0])
@@ -406,7 +410,7 @@ class PureRLPolicy:
             h_base = outputs["state_h"][0:1].expand(n_items, -1)
             h_items = outputs["state_h"][item_slice_start:]
             with torch.no_grad():
-                return self.model.score_lock_action(h_base, h_items, lock_feats_batch)
+                return primary.score_lock_action(h_base, h_items, lock_feats_batch)
         ucb_beta = float(outputs.get("_ucb_beta", self.ucb_beta))
         with torch.no_grad():
             scores = torch.stack(
@@ -455,7 +459,7 @@ class PureRLPolicy:
                     continue
                 if held_id:
                     held.add(held_id)
-        pool: list[dict[str, Any]] = []
+        candidates: list[dict[str, Any]] = []
         for entry in self.catalog.augments:
             aug_id = str(entry.get("id", "") or "")
             if not aug_id or aug_id in held or aug_id in shown_ids:
@@ -464,10 +468,13 @@ class PureRLPolicy:
                 continue
             if self._augment_tier(entry) != tier:
                 continue
-            pool.append(entry)
-            if len(pool) >= limit:
-                break
-        return pool
+            candidates.append(entry)
+        if len(candidates) <= limit:
+            return candidates
+        # Deterministic evenly-strided coverage across the whole tier pool
+        # (replaces biased first-16-alphabetically slice).
+        step = len(candidates) / float(limit)
+        return [candidates[min(len(candidates) - 1, int(i * step))] for i in range(limit)]
 
     # ------------------------------------------------------------------
     # Decisions
@@ -613,7 +620,9 @@ class PureRLPolicy:
             )
         else:
             expected_gain = 0.0
-        should_reroll = expected_gain > bonus
+        # meta_q[:, 3] predicts reroll advantage q_target - V(s) (higher = reroll better).
+        # Reroll only when pool offers positive expected upside AND (expected_gain + bonus > 0).
+        should_reroll = expected_gain > 0.0 and (expected_gain + bonus > 0.0)
         if should_reroll:
             candidates = list(rerollable)
             best_index = int(best_item["index"])
@@ -984,6 +993,8 @@ class PureRLPolicy:
         include_ucb: bool = True,
         return_std: bool = False,
     ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
+        with self._model_lock:
+            primary = self.model
         idx_t = torch.tensor(list(base_indices), dtype=torch.long, device=self.device)
         member_h = outputs.get("member_state_h")
         models = outputs.get("_models")
@@ -994,8 +1005,8 @@ class PureRLPolicy:
             or len(member_h) != len(models)
         ):
             with torch.no_grad():
-                mf = meta_feats_batch[..., : int(getattr(self.model, "meta_feat_dim", meta_feats_batch.shape[-1]))]
-                mean_out = self.model.score_meta_action(
+                mf = meta_feats_batch[..., : int(getattr(primary, "meta_feat_dim", meta_feats_batch.shape[-1]))]
+                mean_out = primary.score_meta_action(
                     outputs["state_h"].index_select(0, idx_t), mf
                 )
                 if return_std:
@@ -1029,6 +1040,8 @@ class PureRLPolicy:
         lock_item_indices: Sequence[int],
         lock_feats_batch: torch.Tensor,
     ) -> torch.Tensor:
+        with self._model_lock:
+            primary = self.model
         b_idx = torch.tensor(list(lock_base_indices), dtype=torch.long, device=self.device)
         i_idx = torch.tensor(list(lock_item_indices), dtype=torch.long, device=self.device)
         member_h = outputs.get("member_state_h")
@@ -1040,7 +1053,7 @@ class PureRLPolicy:
             or len(member_h) != len(models)
         ):
             with torch.no_grad():
-                return self.model.score_lock_action(
+                return primary.score_lock_action(
                     outputs["state_h"].index_select(0, b_idx),
                     outputs["state_h"].index_select(0, i_idx),
                     lock_feats_batch,
@@ -1283,7 +1296,7 @@ class PureRLPolicy:
                     )
                 else:
                     expected_gain = 0.0
-                if expected_gain > bonus:
+                if expected_gain > 0.0 and (expected_gain + bonus > 0.0):
                     candidates = list(rerollable)
                     best_index = int(best_item["index"])
                     if len(candidates) > 1:

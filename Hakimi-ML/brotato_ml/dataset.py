@@ -24,6 +24,7 @@ from .features import (
     DODGE_CAP,
     apply_hypothetical_hextech,
     apply_hypothetical_shop_offer,
+    canonical_stat_key,
     encode_build_state,
 )
 
@@ -102,7 +103,7 @@ def apply_effects_to_state(build_state: Mapping[str, Any], effects: Any) -> dict
     for effect in effects:
         if not isinstance(effect, (list, tuple)) or len(effect) < 2:
             continue
-        stat_name = str(effect[0])
+        stat_name = canonical_stat_key(str(effect[0]))
         delta = _finite(effect[1], 0.0)
         if delta == 0.0:
             continue

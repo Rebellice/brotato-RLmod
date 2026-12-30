@@ -233,14 +233,30 @@ def encode_wave_matchup_features(
     kb_resist = _clamp(_finite(prof.get("mean_kb_resist", 0.0), 0.0), 0.0, 1.0)
     gold_pool = max(1.0, _finite(prof.get("expected_gold_pool", 20.0), 20.0))
 
+    nw = build_state.get("next_wave")
+    next_is_elite = bool(nw.get("is_elite", False)) if isinstance(nw, Mapping) else False
+    next_is_horde = bool(nw.get("is_horde", False)) if isinstance(nw, Mapping) else False
+    if next_is_elite and prof.get("is_elite") is None:
+        total_hp *= 1.35
+        max_hp_e *= 3.0
+        max_dmg *= 1.35
+    elif next_is_horde and prof.get("is_horde") is None:
+        exp_cnt *= 1.45
+        peak_rate *= 1.45
+        total_hp *= 1.35
+
     # 3-wave lookahead (wave .. wave+2)
     lookahead = [table.get(danger, wave + offset) for offset in (0, 1, 2)]
     max_hp_3w = max(total_hp, max(_finite(p.get("total_wave_hp", 0.0), 0.0) for p in lookahead))
     max_dmg_3w = max(max_dmg, max(_finite(p.get("max_enemy_dmg", 0.0), 0.0) for p in lookahead))
     max_cnt_3w = max(exp_cnt, max(_finite(p.get("expected_enemy_count", 0.0), 0.0) for p in lookahead))
-    spike_3w = 1.0 if any(
-        bool(p.get("has_boss", False)) or _finite(p.get("expected_enemy_count", 0.0)) >= 120.0
-        for p in lookahead
+    spike_3w = 1.0 if (
+        next_is_elite
+        or next_is_horde
+        or any(
+            bool(p.get("has_boss", False)) or _finite(p.get("expected_enemy_count", 0.0)) >= 120.0
+            for p in lookahead
+        )
     ) else 0.0
 
     # Dimensionless physics matchup ratios

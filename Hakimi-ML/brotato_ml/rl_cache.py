@@ -9,6 +9,7 @@ completed or changed .jsonl files instead of re-parsing the entire replay pool.
 from __future__ import annotations
 
 import gc
+import hashlib
 import json
 import os
 import statistics
@@ -21,22 +22,60 @@ import torch
 from .catalog import HextechCatalog
 from .rl_dataset import LOCK_FEAT_DIM, META_FEAT_DIM, load_rl_transitions
 
-CACHE_SCHEMA_VER = 2
+CACHE_SCHEMA_VER = 3
 DEFAULT_CHUNK_FILES = 250
+
+
+def _compute_code_hash() -> str:
+    """Hash feature/reward/catalog code & assets so stale caches auto-invalidate."""
+    base = Path(__file__).resolve().parent
+    root = base.parent
+    h = hashlib.sha256()
+    for rel in (
+        base / "features.py",
+        base / "dataset.py",
+        base / "rl_dataset.py",
+        base / "rewards.py",
+        base / "wave_data.py",
+        base / "catalog.py",
+        root / "data" / "wave_profiles.json",
+        root / "data" / "hextech_catalog.json",
+        root / "data" / "item_effects_db.json",
+    ):
+        h.update(rel.name.encode("utf-8"))
+        if rel.exists():
+            try:
+                h.update(rel.read_bytes())
+            except OSError:
+                pass
+    return h.hexdigest()[:16]
+
+
+def _atomic_replace(tmp: Path, dst: Path) -> None:
+    last_exc: Exception | None = None
+    for _attempt in range(5):
+        try:
+            os.replace(tmp, dst)
+            return
+        except PermissionError as exc:
+            last_exc = exc
+            time.sleep(0.05)
+    if last_exc is not None:
+        raise last_exc
 
 
 def _atomic_write_json(path: Path, data: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    _atomic_replace(tmp, path)
 
 
 def _atomic_torch_save(obj: Any, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     torch.save(obj, str(tmp))
-    os.replace(tmp, path)
+    _atomic_replace(tmp, path)
 
 
 def _tree_bytes(node: Any) -> int:
@@ -265,6 +304,7 @@ def load_or_update_cached_store(
     t0 = time.perf_counter()
     schema = {
         "ver": CACHE_SCHEMA_VER,
+        "code_hash": _compute_code_hash(),
         "target_danger": int(target_danger),
         "gamma": round(float(gamma), 6),
         "meta_feat_dim": int(META_FEAT_DIM),

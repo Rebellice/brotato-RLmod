@@ -178,7 +178,16 @@ func _autoplay_select() -> void:
 	if not is_inside_tree() or (pi < _has_player_selected.size() and _has_player_selected[pi]):
 		return
 	if choice < 0 or choice >= els.size():
-		choice = opts.best_by_advisor(options)
+		var bridge = get_node_or_null("/root/HakimiMLBridge")
+		if bridge != null and ("_target_chars" in bridge) and bridge._target_chars is Array and not bridge._target_chars.empty():
+			var targets = bridge._target_chars
+			var pick_id = str(targets[randi() % targets.size()])
+			for ti in range(options.size()):
+				if str(options[ti].get("id", "")) == pick_id:
+					choice = ti
+					break
+		if choice < 0 or choice >= els.size():
+			choice = opts.best_by_advisor(options)
 	var el = els[choice]
 	if not is_instance_valid(el):
 		return

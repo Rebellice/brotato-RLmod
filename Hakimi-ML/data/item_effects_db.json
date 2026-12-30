@@ -1,0 +1,1385 @@
+{
+  "item_acid": {
+    "knockback": -1,
+    "stat_curse": 1,
+    "stat_dodge": -1,
+    "stat_max_hp": 1
+  },
+  "item_adrenaline": {
+    "stat_dodge": 1
+  },
+  "item_alien_baby": {
+    "enemy_health": 1,
+    "stat_max_hp": 1
+  },
+  "item_alien_eyes": {
+    "alien_eyes": 1,
+    "stat_curse": 1
+  },
+  "item_alien_magic": {
+    "stat_curse": 1,
+    "stat_hp_regeneration": 1,
+    "stat_luck": -1,
+    "stat_max_hp": 1
+  },
+  "item_alien_tongue": {
+    "knockback": 1,
+    "pickup_range": 1,
+    "stat_curse": 1
+  },
+  "item_alien_worm": {
+    "consumable_heal": -1,
+    "stat_hp_regeneration": 1,
+    "stat_max_hp": 1
+  },
+  "item_alloy": {
+    "stat_crit_chance": 1,
+    "stat_curse": 1,
+    "stat_dodge": -1,
+    "stat_elemental_damage": 1,
+    "stat_engineering": 1,
+    "stat_melee_damage": 1,
+    "stat_ranged_damage": 1
+  },
+  "item_anvil": {
+    "stat_armor": 1
+  },
+  "item_ashes": {
+    "stat_armor": -1,
+    "stat_attack_speed": 1,
+    "stat_percent_damage": 1,
+    "stat_range": 1
+  },
+  "item_axolotl": {
+    "stat_attack_speed": 1,
+    "stat_curse": 1,
+    "stat_range": 1
+  },
+  "item_baby_elephant": {
+    "stat_curse": 1,
+    "stat_luck": 1
+  },
+  "item_baby_gecko": {
+    "instant_gold_attracting": 1,
+    "stat_curse": 1,
+    "stat_range": 1
+  },
+  "item_baby_squid": {
+    "stat_attack_speed": -1,
+    "stat_curse": 1,
+    "stat_hp_regeneration": 1
+  },
+  "item_baby_with_a_beard": {
+    "projectiles_on_death": 1,
+    "stat_curse": 1,
+    "stat_range": -1
+  },
+  "item_bag": {
+    "item_box_gold": 1,
+    "stat_curse": 1,
+    "stat_speed": -1
+  },
+  "item_bait": {
+    "extra_enemies_next_wave": 1,
+    "stat_curse": 1,
+    "stat_percent_damage": 1
+  },
+  "item_ball_and_chain": {
+    "knockback": 1,
+    "minimum_weapon_cooldowns": 1,
+    "stat_armor": 1,
+    "stat_curse": 1,
+    "stat_percent_damage": 1,
+    "stat_speed": -1
+  },
+  "item_bandana": {
+    "piercing": 1,
+    "stat_percent_damage": -1
+  },
+  "item_banner": {
+    "knockback": -1,
+    "stat_attack_speed": 1,
+    "stat_curse": 1,
+    "stat_range": 1
+  },
+  "item_barnacle": {
+    "level_upgrades_modifications": 1,
+    "stat_curse": 1
+  },
+  "item_barricade": {
+    "knockback": 1,
+    "stat_armor": 1,
+    "stat_curse": 1,
+    "stat_speed": -1
+  },
+  "item_bat": {
+    "stat_curse": 1,
+    "stat_harvesting": -1,
+    "stat_lifesteal": 1
+  },
+  "item_bean_teacher": {
+    "stat_curse": 1,
+    "stat_lifesteal": -1,
+    "xp_gain": 1
+  },
+  "item_beanie": {
+    "stat_curse": 1,
+    "stat_range": -1,
+    "stat_speed": 1
+  },
+  "item_big_arms": {
+    "knockback": 1,
+    "stat_attack_speed": -1,
+    "stat_curse": 1,
+    "stat_melee_damage": 1,
+    "stat_ranged_damage": 1,
+    "stat_speed": -1
+  },
+  "item_black_belt": {
+    "knockback": 1,
+    "stat_curse": 1,
+    "stat_luck": -1,
+    "stat_melee_damage": 1,
+    "xp_gain": 1
+  },
+  "item_black_flag": {
+    "enemy_damage": 1,
+    "enemy_health": 1,
+    "gold_on_cursed_enemy_kill": 1,
+    "number_of_enemies": 1,
+    "stat_curse": 1
+  },
+  "item_blazemander": {
+    "stat_curse": 1
+  },
+  "item_bleeding_turret": {
+    "stat_curse": 1
+  },
+  "item_blindfold": {
+    "stat_crit_chance": 1,
+    "stat_dodge": 1,
+    "stat_range": -1
+  },
+  "item_blood_donation": {
+    "lose_hp_per_second": 1,
+    "stat_curse": 1,
+    "stat_harvesting": 1
+  },
+  "item_blood_leech": {
+    "stat_curse": 1,
+    "stat_harvesting": -1,
+    "stat_hp_regeneration": 1,
+    "stat_lifesteal": 1
+  },
+  "item_bloody_hand": {
+    "lose_hp_per_second": 1,
+    "stat_lifesteal": 1,
+    "stat_percent_damage": 1
+  },
+  "item_boiling_water": {
+    "stat_curse": 1,
+    "stat_elemental_damage": 1,
+    "stat_max_hp": -1
+  },
+  "item_bone_dice": {
+    "stat_max_hp": -1,
+    "stat_percent_damage": 1
+  },
+  "item_bonk_dog": {
+    "stat_curse": 1
+  },
+  "item_book": {
+    "stat_curse": 1,
+    "stat_elemental_damage": 1,
+    "stat_engineering": 1,
+    "stat_luck": -1
+  },
+  "item_boosted_mitosis": {
+    "mutation_fruit_chance": 1,
+    "stat_armor": -1,
+    "stat_curse": 1,
+    "stat_evolution": -1
+  },
+  "item_bot_o_mine": {
+    "stat_curse": 1
+  },
+  "item_bowler_hat": {
+    "stat_attack_speed": -1,
+    "stat_crit_chance": -1,
+    "stat_curse": 1,
+    "stat_harvesting": 1,
+    "stat_luck": 1
+  },
+  "item_boxing_glove": {
+    "knockback": 1,
+    "stat_melee_damage": 1
+  },
+  "item_broken_mouth": {
+    "stat_curse": 1,
+    "stat_hp_regeneration": -1,
+    "stat_max_hp": 1
+  },
+  "item_butterfly": {
+    "stat_curse": 1,
+    "stat_elemental_damage": -1,
+    "stat_lifesteal": 1
+  },
+  "item_cake": {
+    "stat_curse": 1,
+    "stat_max_hp": 1,
+    "stat_percent_damage": -1
+  },
+  "item_campfire": {
+    "fog_visibility": 1,
+    "stat_curse": 1,
+    "stat_elemental_damage": 1,
+    "stat_hp_regeneration": 1,
+    "stat_speed": -1
+  },
+  "item_candle": {
+    "fog_visibility": 1,
+    "number_of_enemies": -1,
+    "stat_elemental_damage": 1,
+    "stat_hp_regeneration": 1,
+    "stat_percent_damage": -1
+  },
+  "item_candy_bag": {
+    "extra_elite_next_wave_chance": 1,
+    "gain_random_primary_stats_on_go_to_next_wave": 1,
+    "stat_curse": 1
+  },
+  "item_cape": {
+    "stat_curse": 1,
+    "stat_dodge": 1,
+    "stat_elemental_damage": -1,
+    "stat_lifesteal": 1,
+    "stat_melee_damage": -1,
+    "stat_ranged_damage": -1
+  },
+  "item_catling_gun": {
+    "stat_curse": 1
+  },
+  "item_cauldron": {
+    "pickup_range": 1,
+    "stat_curse": 1,
+    "stat_hp_regeneration": -1,
+    "stat_percent_damage": 1
+  },
+  "item_celery_tea": {
+    "enemy_health": 1,
+    "stat_curse": 1,
+    "xp_gain": 1
+  },
+  "item_chameleon": {
+    "stat_curse": 1,
+    "stat_dodge": 1,
+    "stat_percent_damage": -1
+  },
+  "item_charcoal": {
+    "stat_curse": 1,
+    "stat_elemental_damage": 1,
+    "stat_harvesting": -1,
+    "stat_melee_damage": 1
+  },
+  "item_chimera_cells": {
+    "mutate_item_on_equip_chance": 1
+  },
+  "item_claw_tree": {
+    "stat_crit_chance": 1,
+    "stat_max_hp": -1,
+    "stat_melee_damage": 1
+  },
+  "item_clockwork_wasp": {
+    "stat_curse": 1,
+    "stat_speed": 1,
+    "structure_attack_speed": 1
+  },
+  "item_clover": {
+    "stat_curse": 1,
+    "stat_dodge": 1,
+    "stat_lifesteal": -1,
+    "stat_luck": 1
+  },
+  "item_coffee": {
+    "stat_attack_speed": 1,
+    "stat_curse": 1,
+    "stat_percent_damage": -1
+  },
+  "item_cog": {
+    "knockback": 1,
+    "stat_curse": 1,
+    "stat_engineering": 1,
+    "stat_percent_damage": -1
+  },
+  "item_coil": {
+    "knockback": 1,
+    "stat_curse": 1,
+    "stat_percent_damage": 1
+  },
+  "item_community_support": {
+    "stat_armor": -1,
+    "stat_attack_speed": 1,
+    "stat_curse": 1
+  },
+  "item_compass": {
+    "stat_crit_chance": -1,
+    "stat_engineering": 1,
+    "stat_speed": 1
+  },
+  "item_coral": {
+    "stat_curse": 1,
+    "stat_hp_regeneration": 1,
+    "stat_range": -1
+  },
+  "item_corrupted_shard": {
+    "stat_curse": 1,
+    "stat_percent_damage": 1
+  },
+  "item_coupon": {
+    "items_price": -1,
+    "stat_curse": 1
+  },
+  "item_crown": {
+    "harvesting_growth": 1,
+    "stat_curse": 1
+  },
+  "item_crystal": {
+    "stat_attack_speed": 1,
+    "stat_curse": 1,
+    "stat_engineering": -1
+  },
+  "item_cute_monkey": {
+    "heal_when_pickup_gold": 1,
+    "stat_curse": 1,
+    "stat_ranged_damage": -1
+  },
+  "item_cyberball": {
+    "stat_curse": 1,
+    "stat_luck": 1
+  },
+  "item_cybernetic_arm": {
+    "weapon_slot": 1
+  },
+  "item_cyclops_worm": {
+    "stat_curse": 1,
+    "stat_percent_damage": 1,
+    "stat_range": -1
+  },
+  "item_dangerous_bunny": {
+    "free_rerolls": 1,
+    "stat_curse": 1
+  },
+  "item_dart_trap": {
+    "stat_curse": 1
+  },
+  "item_decomposing_flesh": {
+    "stat_curse": 1,
+    "stat_lifesteal": 1,
+    "stat_max_hp": -1
+  },
+  "item_defective_steroids": {
+    "stat_attack_speed": -1,
+    "stat_curse": 1,
+    "stat_max_hp": 1,
+    "stat_melee_damage": 1
+  },
+  "item_dig_site": {
+    "dig_sites_every_x_waves": 1,
+    "stat_curse": 1,
+    "stat_luck": -1
+  },
+  "item_diploma": {
+    "stat_curse": 1,
+    "stat_engineering": 1,
+    "stat_max_hp": -1,
+    "xp_gain": 1
+  },
+  "item_doc_moth": {
+    "stat_curse": 1
+  },
+  "item_duct_tape": {
+    "stat_armor": 1,
+    "stat_curse": 1,
+    "stat_engineering": 1,
+    "stat_max_hp": -1
+  },
+  "item_dynamite": {
+    "explosion_damage": 1,
+    "stat_curse": 1
+  },
+  "item_eldritch_figurine": {
+    "heal_on_mutant_kill": 1,
+    "stat_evolution": -1
+  },
+  "item_energy_bracelet": {
+    "stat_crit_chance": 1,
+    "stat_curse": 1,
+    "stat_elemental_damage": 1,
+    "stat_ranged_damage": -1
+  },
+  "item_estys_couch": {
+    "stat_hp_regeneration": 1,
+    "stat_max_hp": 1,
+    "stat_speed": -1
+  },
+  "item_evil_hat": {
+    "gold_drops": 1,
+    "stat_dodge": -1,
+    "stat_speed": -1
+  },
+  "item_exoskeleton": {
+    "stat_armor": 1,
+    "stat_crit_chance": 1,
+    "stat_curse": 1,
+    "stat_engineering": 1,
+    "stat_hp_regeneration": -1,
+    "stat_lifesteal": -1,
+    "stat_speed": 1
+  },
+  "item_exothermic_reaction": {
+    "explode_on_evolved_death": 1,
+    "stat_curse": 1
+  },
+  "item_explosive_shells": {
+    "explosion_damage": 1,
+    "explosion_size": 1,
+    "stat_percent_damage": -1
+  },
+  "item_extra_stomach": {
+    "stat_max_hp": 1
+  },
+  "item_eyepatch": {
+    "accuracy": -1,
+    "pierce_on_crit": 1,
+    "stat_crit_chance": 1,
+    "stat_curse": 1
+  },
+  "item_eyes_surgery": {
+    "burning_cooldown_reduction": 1,
+    "stat_curse": 1,
+    "stat_elemental_damage": 1,
+    "stat_range": -1
+  },
+  "item_failsafe_core": {
+    "damage_taken_on_materials": 1
+  },
+  "item_fairy": {
+    "stat_hp_regeneration": 1
+  },
+  "item_feather": {
+    "stat_curse": 1,
+    "stat_dodge": 1,
+    "stat_ranged_damage": 1,
+    "xp_gain": -1
+  },
+  "item_fertilizer": {
+    "stat_harvesting": 1,
+    "stat_melee_damage": -1
+  },
+  "item_fin": {
+    "stat_curse": 1,
+    "stat_lifesteal": 1,
+    "stat_luck": -1,
+    "stat_speed": 1
+  },
+  "item_fish_hook": {
+    "curse_locked_items": 1,
+    "stat_curse": 1
+  },
+  "item_flare": {
+    "enemy_damage": 1,
+    "material_on_evolved_enemy_kill": 1,
+    "number_of_enemies": 1,
+    "stat_curse": 1,
+    "stat_lifesteal": 1
+  },
+  "item_focus": {
+    "stat_attack_speed": -1,
+    "stat_curse": 1,
+    "stat_percent_damage": 1
+  },
+  "item_fossil_jaw": {
+    "fossil_count": 1,
+    "stat_curse": 1,
+    "stat_hp_regeneration": -1,
+    "stat_lifesteal": 1
+  },
+  "item_fossil_left_arm": {
+    "fossil_count": 1,
+    "stat_armor": 1,
+    "stat_curse": 1,
+    "stat_speed": -1
+  },
+  "item_fossil_left_leg": {
+    "fossil_count": 1,
+    "stat_crit_chance": -1,
+    "stat_curse": 1,
+    "stat_speed": 1
+  },
+  "item_fossil_right_arm": {
+    "fossil_count": 1,
+    "stat_curse": 1,
+    "stat_dodge": -1,
+    "stat_max_hp": 1
+  },
+  "item_fossil_right_leg": {
+    "fossil_count": 1,
+    "stat_attack_speed": -1,
+    "stat_curse": 1,
+    "stat_range": 1
+  },
+  "item_fossil_skull": {
+    "fossil_count": 1,
+    "stat_curse": 1,
+    "stat_dodge": -1,
+    "stat_percent_damage": 1
+  },
+  "item_fossil_spine": {
+    "fossil_count": 1,
+    "stat_curse": 1,
+    "stat_hp_regeneration": 1,
+    "stat_percent_damage": -1
+  },
+  "item_fossil_tail": {
+    "fossil_count": 1,
+    "stat_curse": 1,
+    "stat_harvesting": 1,
+    "stat_max_hp": -1
+  },
+  "item_fossil_tooth": {
+    "fossil_count": 1,
+    "stat_curse": 1,
+    "stat_max_hp": -1
+  },
+  "item_fresh_meat": {
+    "stat_curse": 1,
+    "stat_hp_regeneration": -1,
+    "stat_lifesteal": 1
+  },
+  "item_fried_rice": {
+    "stat_hp_regeneration": 1
+  },
+  "item_frozen_heart": {
+    "burning_cooldown_reduction": -1,
+    "stat_crit_chance": 1,
+    "stat_curse": 1,
+    "stat_elemental_damage": 1
+  },
+  "item_fruit_basket": {
+    "enemy_fruit_drops": 1,
+    "stat_curse": 1,
+    "stat_hp_regeneration": -1
+  },
+  "item_fuel_tank": {
+    "stat_curse": 1,
+    "stat_elemental_damage": 1,
+    "stat_melee_damage": -1,
+    "stat_ranged_damage": -1
+  },
+  "item_gambling_token": {
+    "stat_armor": -1,
+    "stat_curse": 1,
+    "stat_dodge": 1
+  },
+  "item_garden": {
+    "stat_curse": 1
+  },
+  "item_gentle_alien": {
+    "number_of_enemies": 1,
+    "stat_curse": 1,
+    "stat_max_hp": 1,
+    "stat_percent_damage": 1
+  },
+  "item_ghost_outfit": {
+    "dodge_cap": 1,
+    "stat_armor": -1,
+    "stat_curse": 1,
+    "stat_dodge": 1,
+    "stat_speed": -1
+  },
+  "item_giant_belt": {
+    "giant_crit_damage": 1
+  },
+  "item_glass_cannon": {
+    "stat_armor": -1,
+    "stat_curse": 1,
+    "stat_percent_damage": 1
+  },
+  "item_glasses": {
+    "stat_curse": 1,
+    "stat_range": 1
+  },
+  "item_gnome": {
+    "pickup_range": -1,
+    "stat_elemental_damage": 1,
+    "stat_melee_damage": 1,
+    "stat_range": -1
+  },
+  "item_goat_skull": {
+    "stat_crit_chance": -1,
+    "stat_melee_damage": 1
+  },
+  "item_goblet": {
+    "heal_on_kill": 1,
+    "stat_curse": 1,
+    "stat_hp_regeneration": -1
+  },
+  "item_goldfish": {
+    "item_goldfish": 1,
+    "stat_curse": 1
+  },
+  "item_greek_fire": {
+    "burning_enemy_hp_percent_damage": 1,
+    "fog_visibility": 1
+  },
+  "item_grinds_magical_leaf": {
+    "stat_hp_regeneration": 1,
+    "stat_lifesteal": 1,
+    "stat_max_hp": 1
+  },
+  "item_gummy_berserker": {
+    "stat_armor": -1,
+    "stat_attack_speed": 1,
+    "stat_curse": 1,
+    "stat_range": 1
+  },
+  "item_handcuffs": {
+    "stat_elemental_damage": 1,
+    "stat_melee_damage": 1,
+    "stat_ranged_damage": 1
+  },
+  "item_head_injury": {
+    "stat_percent_damage": 1,
+    "stat_range": -1
+  },
+  "item_heavy_bullets": {
+    "stat_attack_speed": -1,
+    "stat_crit_chance": -1,
+    "stat_percent_damage": 1,
+    "stat_range": 1,
+    "stat_ranged_damage": 1
+  },
+  "item_hedgehog": {
+    "stat_curse": 1,
+    "stat_hp_regeneration": -1,
+    "stat_melee_damage": 1,
+    "stat_ranged_damage": 1
+  },
+  "item_helmet": {
+    "stat_armor": 1,
+    "stat_curse": 1,
+    "stat_speed": -1
+  },
+  "item_honey": {
+    "explosion_damage": 1,
+    "explosion_size": 1,
+    "stat_dodge": -1,
+    "stat_ranged_damage": 1,
+    "stat_speed": -1
+  },
+  "item_hourglass": {
+    "hp_start_next_wave": -1,
+    "item_hourglass": 1
+  },
+  "item_hungry_hungry_dinosaur": {
+    "stat_curse": 1
+  },
+  "item_hunting_trophy": {
+    "gold_on_crit_kill": 1
+  },
+  "item_ice_cube": {
+    "stat_curse": 1,
+    "stat_elemental_damage": 1
+  },
+  "item_improved_tools": {
+    "stat_attack_speed": 1,
+    "stat_curse": 1
+  },
+  "item_infected_skin": {
+    "consumable_heal": -1,
+    "spines_on_hit": 1,
+    "stat_armor": 1,
+    "stat_curse": 1
+  },
+  "item_injection": {
+    "stat_curse": 1,
+    "stat_max_hp": -1,
+    "stat_percent_damage": 1
+  },
+  "item_insanity": {
+    "stat_crit_chance": 1,
+    "stat_curse": 1,
+    "stat_percent_damage": -1
+  },
+  "item_jamming_backpack": {
+    "slow_meca_on_hit": 1,
+    "stat_curse": 1,
+    "stat_evolution": 1
+  },
+  "item_jelly": {
+    "stat_curse": 1,
+    "stat_max_hp": 1
+  },
+  "item_jellyshield": {
+    "jellyshield_count": 1,
+    "stat_armor": 1,
+    "stat_curse": 1
+  },
+  "item_jerky": {
+    "consumable_heal": 1,
+    "consumable_heal_over_time": 1,
+    "stat_curse": 1,
+    "stat_hp_regeneration": 1
+  },
+  "item_jetpack": {
+    "stat_armor": -1,
+    "stat_dodge": 1,
+    "stat_max_hp": -1,
+    "stat_speed": 1
+  },
+  "item_knot": {
+    "lock_current_weapons": 1,
+    "stat_max_hp": 1,
+    "stat_percent_damage": 1
+  },
+  "item_krakens_eye": {
+    "explode_on_hit": 1,
+    "stat_curse": 1,
+    "stat_max_hp": 1
+  },
+  "item_landmines": {
+    "stat_curse": 1
+  },
+  "item_lantern": {
+    "fog_visibility": 1,
+    "knockback": 1,
+    "knockback_aura": 1,
+    "stat_percent_damage": 1,
+    "stat_range": 1
+  },
+  "item_leather_vest": {
+    "stat_armor": 1,
+    "stat_curse": 1,
+    "stat_dodge": 1,
+    "stat_max_hp": -1
+  },
+  "item_lemonade": {
+    "consumable_heal": 1,
+    "stat_curse": 1
+  },
+  "item_lens": {
+    "stat_range": -1,
+    "stat_ranged_damage": 1
+  },
+  "item_lifeform_scanner": {
+    "item_lifeform_scanner": 1,
+    "knockback": 1,
+    "stat_curse": 1
+  },
+  "item_lighthouse": {
+    "fog_visibility": 1,
+    "stat_curse": 1,
+    "stat_engineering": 1
+  },
+  "item_little_frog": {
+    "pickup_range": 1,
+    "stat_curse": 1,
+    "stat_dodge": -1,
+    "stat_harvesting": 1
+  },
+  "item_little_muscley_dude": {
+    "stat_curse": 1,
+    "stat_max_hp": 1,
+    "stat_melee_damage": 1,
+    "stat_range": -1
+  },
+  "item_lootworm": {
+    "stat_curse": 1
+  },
+  "item_lost_duck": {
+    "stat_curse": 1,
+    "stat_elemental_damage": -1,
+    "stat_luck": 1
+  },
+  "item_lost_organ": {
+    "consumable_heal": -1,
+    "stat_curse": 1,
+    "stat_harvesting": 1
+  },
+  "item_lucky_charm": {
+    "stat_curse": 1,
+    "stat_luck": 1,
+    "stat_melee_damage": -1,
+    "stat_ranged_damage": -1
+  },
+  "item_lucky_coin": {
+    "stat_armor": -1,
+    "stat_curse": 1,
+    "stat_luck": 1
+  },
+  "item_lumberjack_shirt": {
+    "one_shot_trees": 1,
+    "stat_curse": 1,
+    "trees": 1
+  },
+  "item_lure": {
+    "extra_loot_aliens_next_wave": 1,
+    "stat_curse": 1,
+    "stat_hp_regeneration": 1
+  },
+  "item_magma_boots": {
+    "fire_trail": 1,
+    "lose_hp_per_second": 1,
+    "stat_curse": 1,
+    "stat_elemental_damage": 1,
+    "stat_speed": 1
+  },
+  "item_mammoth": {
+    "knockback": 1,
+    "stat_hp_regeneration": 1,
+    "stat_melee_damage": 1,
+    "stat_percent_damage": -1,
+    "stat_speed": -1
+  },
+  "item_mastery": {
+    "stat_curse": 1,
+    "stat_melee_damage": 1,
+    "stat_ranged_damage": -1
+  },
+  "item_meca_evolved_leap": {
+    "instant_meca_fruit_attracting": 1,
+    "stat_curse": 1,
+    "stat_evolution": 1
+  },
+  "item_medal": {
+    "stat_armor": 1,
+    "stat_crit_chance": -1,
+    "stat_curse": 1,
+    "stat_max_hp": 1,
+    "stat_percent_damage": 1,
+    "stat_speed": 1
+  },
+  "item_medikit": {
+    "stat_hp_regeneration": 1,
+    "stat_luck": -1
+  },
+  "item_metal_detector": {
+    "chance_double_gold": 1,
+    "stat_curse": 1,
+    "stat_engineering": 1,
+    "stat_luck": 1,
+    "stat_percent_damage": -1
+  },
+  "item_metal_plate": {
+    "stat_armor": 1,
+    "stat_curse": 1,
+    "stat_percent_damage": -1
+  },
+  "item_mirror": {
+    "item_mirror": 1,
+    "items_price": -1,
+    "stat_curse": 1
+  },
+  "item_missile": {
+    "stat_attack_speed": -1,
+    "stat_percent_damage": 1
+  },
+  "item_mosquitor": {
+    "stat_curse": 1
+  },
+  "item_mouse": {
+    "number_of_enemies": 1,
+    "stat_harvesting": -1,
+    "stat_lifesteal": 1
+  },
+  "item_mud_lover": {
+    "stat_percent_damage": 1
+  },
+  "item_mushroom": {
+    "stat_curse": 1,
+    "stat_hp_regeneration": 1,
+    "stat_luck": -1
+  },
+  "item_mut_evolved_leap": {
+    "instant_mutant_fruit_attracting": 1,
+    "stat_evolution": 1
+  },
+  "item_mutation": {
+    "knockback": -1,
+    "stat_curse": 1,
+    "stat_elemental_damage": 1,
+    "stat_ranged_damage": 1
+  },
+  "item_nail": {
+    "stat_curse": 1,
+    "stat_engineering": 1,
+    "stat_ranged_damage": -1
+  },
+  "item_night_goggles": {
+    "stat_armor": -1,
+    "stat_crit_chance": 1,
+    "stat_max_hp": -1,
+    "stat_range": 1
+  },
+  "item_octopus": {
+    "stat_crit_chance": -1,
+    "stat_hp_regeneration": 1,
+    "stat_lifesteal": 1,
+    "stat_max_hp": 1
+  },
+  "item_padding": {
+    "stat_curse": 1,
+    "stat_max_hp": 1
+  },
+  "item_panda": {
+    "stat_luck": 1,
+    "stat_max_hp": 1,
+    "stat_percent_damage": -1
+  },
+  "item_peaceful_bee": {
+    "stat_curse": 1,
+    "stat_dodge": 1,
+    "stat_harvesting": 1,
+    "stat_melee_damage": -1,
+    "stat_ranged_damage": -1
+  },
+  "item_peacock": {
+    "enemy_damage": 1,
+    "xp_gain": 1
+  },
+  "item_pearl": {
+    "item_pearl": 1,
+    "stat_curse": 1,
+    "stat_percent_damage": 1
+  },
+  "item_pencil": {
+    "stat_engineering": 1
+  },
+  "item_penguin": {
+    "stat_curse": 1,
+    "stat_hp_regeneration": 1
+  },
+  "item_piggy_bank": {
+    "gain_pct_gold_start_wave": 1,
+    "stat_curse": 1
+  },
+  "item_pile_of_books": {
+    "stat_crit_chance": 1,
+    "stat_curse": 1,
+    "stat_engineering": 1,
+    "structures_can_crit": 1
+  },
+  "item_plant": {
+    "stat_curse": 1,
+    "stat_hp_regeneration": 1,
+    "stat_lifesteal": -1
+  },
+  "item_plastic_boots": {
+    "has_plastic_boots": 1,
+    "stat_speed": -1
+  },
+  "item_plastic_explosive": {
+    "explosion_size": 1,
+    "stat_curse": 1
+  },
+  "item_pocket_factory": {
+    "stat_curse": 1,
+    "stat_engineering": 1,
+    "tree_turrets": 1,
+    "trees": 1
+  },
+  "item_pocket_watch": {
+    "slow_time_when_below_hp": 1,
+    "stat_curse": 1,
+    "stat_dodge": -1
+  },
+  "item_poisonous_tonic": {
+    "stat_attack_speed": 1,
+    "stat_crit_chance": 1,
+    "stat_curse": 1,
+    "stat_hp_regeneration": -1,
+    "stat_range": 1
+  },
+  "item_potato": {
+    "stat_armor": 1,
+    "stat_attack_speed": 1,
+    "stat_dodge": 1,
+    "stat_hp_regeneration": 1,
+    "stat_lifesteal": 1,
+    "stat_luck": 1,
+    "stat_max_hp": 1,
+    "stat_percent_damage": 1,
+    "stat_speed": 1
+  },
+  "item_potion": {
+    "hp_regen_bonus": 1,
+    "stat_hp_regeneration": 1
+  },
+  "item_power_generator": {
+    "stat_curse": 1,
+    "stat_percent_damage": 1
+  },
+  "item_predators_claw": {
+    "consumable_heal": -1,
+    "stat_attack_speed": 1,
+    "stat_curse": 1,
+    "stat_speed": 1
+  },
+  "item_propeller_hat": {
+    "stat_curse": 1,
+    "stat_luck": 1,
+    "stat_percent_damage": -1
+  },
+  "item_pumpkin": {
+    "piercing_damage": 1,
+    "stat_curse": 1,
+    "stat_percent_damage": -1
+  },
+  "item_pyromaniac": {
+    "burning_stacks": 1,
+    "stat_crit_chance": -1
+  },
+  "item_raptor_eye": {
+    "bonus_crit_damage": 1,
+    "stat_luck": -1
+  },
+  "item_ratzilla": {
+    "stat_curse": 1
+  },
+  "item_recycling_machine": {
+    "recycling_gains": 1,
+    "stat_curse": 1
+  },
+  "item_reinforced_steel": {
+    "stat_curse": 1,
+    "stat_engineering": 1,
+    "stat_ranged_damage": 1,
+    "stat_speed": -1
+  },
+  "item_retromations_hoodie": {
+    "stat_attack_speed": 1,
+    "stat_range": -1
+  },
+  "item_ricochet": {
+    "bounce": 1,
+    "stat_percent_damage": -1
+  },
+  "item_rip_and_tear": {
+    "explode_on_death": 1,
+    "stat_crit_chance": -1,
+    "stat_curse": 1
+  },
+  "item_riposte": {
+    "stat_curse": 1,
+    "stat_melee_damage": 1
+  },
+  "item_ritual": {
+    "stat_curse": 1,
+    "stat_engineering": -1,
+    "stat_lifesteal": 1,
+    "stat_percent_damage": 1
+  },
+  "item_robot_arm": {
+    "stat_curse": 1,
+    "stat_engineering": 1,
+    "stat_max_hp": -1,
+    "stat_melee_damage": 1
+  },
+  "item_rusty_antenna": {
+    "stat_curse": 1,
+    "stat_engineering": 1,
+    "stat_hp_regeneration": -1,
+    "structure_range": 1
+  },
+  "item_sad_tomato": {
+    "hp_start_wave": -1,
+    "stat_hp_regeneration": 1
+  },
+  "item_saltwater": {
+    "stat_attack_speed": 1,
+    "stat_curse": 1,
+    "stat_elemental_damage": -1,
+    "stat_melee_damage": 1,
+    "stat_speed": 1
+  },
+  "item_scapegoat": {
+    "stat_curse": 1
+  },
+  "item_scar": {
+    "stat_curse": 1,
+    "stat_range": -1,
+    "xp_gain": 1
+  },
+  "item_scared_sausage": {
+    "stat_curse": 1
+  },
+  "item_scarf": {
+    "enemy_speed": 1,
+    "stat_curse": 1,
+    "stat_hp_regeneration": 1,
+    "stat_melee_damage": 1,
+    "stat_speed": 1
+  },
+  "item_scope": {
+    "stat_attack_speed": -1,
+    "stat_curse": 1,
+    "stat_range": 1,
+    "stat_ranged_damage": 1
+  },
+  "item_seashell": {
+    "modify_every_x_projectile": 1,
+    "stat_percent_damage": -1
+  },
+  "item_shackles": {
+    "stat_curse": 1,
+    "stat_engineering": 1,
+    "stat_hp_regeneration": 1,
+    "stat_range": 1
+  },
+  "item_shady_potion": {
+    "stat_curse": 1,
+    "stat_hp_regeneration": -1,
+    "stat_luck": 1
+  },
+  "item_sharp_bullet": {
+    "knockback": -1,
+    "piercing": 1,
+    "piercing_damage": -1,
+    "stat_curse": 1,
+    "stat_percent_damage": -1
+  },
+  "item_shaving_foam_can_meca": {
+    "enemy_evolution_chance": 1,
+    "stat_curse": 1,
+    "stat_evolution": 1
+  },
+  "item_shaving_foam_can_mutant": {
+    "enemy_evolution_chance": 1,
+    "stat_evolution": -1
+  },
+  "item_shmoop": {
+    "stat_hp_regeneration": 1,
+    "stat_max_hp": 1,
+    "stat_melee_damage": -1,
+    "stat_ranged_damage": -1
+  },
+  "item_sifds_relic": {
+    "instant_gold_attracting": 1,
+    "stat_armor": 1
+  },
+  "item_silver_bullet": {
+    "damage_against_bosses": 1,
+    "stat_curse": 1
+  },
+  "item_small_fish": {
+    "bonus_damage_against_targets_above_hp": 1,
+    "stat_attack_speed": -1
+  },
+  "item_small_magazine": {
+    "stat_attack_speed": 1,
+    "stat_curse": 1,
+    "stat_percent_damage": -1,
+    "stat_ranged_damage": 1
+  },
+  "item_smelly_rafflesia": {
+    "stat_all": 1
+  },
+  "item_snail": {
+    "enemy_speed": -1,
+    "stat_speed": -1
+  },
+  "item_snake": {
+    "burning_spread": 1,
+    "stat_curse": 1,
+    "stat_max_hp": -1
+  },
+  "item_snowball": {
+    "stat_elemental_damage": 1
+  },
+  "item_spicy_sauce": {
+    "explode_on_consumable": 1,
+    "stat_curse": 1,
+    "stat_max_hp": 1
+  },
+  "item_spider": {
+    "stat_attack_speed": 1,
+    "stat_dodge": -1,
+    "stat_harvesting": -1,
+    "stat_percent_damage": 1
+  },
+  "item_spyglass": {
+    "reroll_price": -1,
+    "stat_range": 1
+  },
+  "item_starfish": {
+    "enemy_damage": 1,
+    "enemy_gold_drops": 1,
+    "stat_curse": 1,
+    "stat_harvesting": 1
+  },
+  "item_statue": {
+    "stat_attack_speed": 1,
+    "stat_curse": 1,
+    "stat_speed": -1
+  },
+  "item_stone_skin": {
+    "stat_attack_speed": -1,
+    "stat_curse": 1,
+    "stat_max_hp": 1
+  },
+  "item_strange_book": {
+    "stat_curse": 1,
+    "stat_engineering": 1,
+    "stat_melee_damage": -1,
+    "stat_ranged_damage": -1
+  },
+  "item_sunglasses": {
+    "stat_armor": -1,
+    "stat_crit_chance": 1,
+    "stat_curse": 1
+  },
+  "item_sunken_bell": {
+    "explode_when_below_hp": 1
+  },
+  "item_tardigrade": {
+    "hit_protection": 1
+  },
+  "item_tentacle": {
+    "heal_on_crit_kill": 1,
+    "stat_crit_chance": 1
+  },
+  "item_terrified_onion": {
+    "stat_curse": 1,
+    "stat_luck": -1,
+    "stat_speed": 1
+  },
+  "item_titanium_excess": {
+    "dismantle_price": -1,
+    "stat_dodge": -1
+  },
+  "item_toolbox": {
+    "stat_attack_speed": -1,
+    "stat_engineering": 1
+  },
+  "item_torture": {
+    "stat_max_hp": 1,
+    "torture": 1
+  },
+  "item_toxic_sludge": {
+    "stat_curse": 1,
+    "stat_dodge": -1,
+    "stat_elemental_damage": 1
+  },
+  "item_tractor": {
+    "stat_curse": 1,
+    "stat_harvesting": 1,
+    "stat_percent_damage": -1
+  },
+  "item_treasure_map": {
+    "random": 1,
+    "stat_curse": 1,
+    "stat_luck": 1
+  },
+  "item_tree": {
+    "stat_curse": 1,
+    "trees": 1
+  },
+  "item_triangle_of_power": {
+    "stat_armor": 1,
+    "stat_percent_damage": 1
+  },
+  "item_turret": {
+    "stat_curse": 1
+  },
+  "item_turret_flame": {
+    "stat_curse": 1
+  },
+  "item_turret_rocket": {
+    "stat_curse": 1
+  },
+  "item_tyler": {
+    "stat_curse": 1
+  },
+  "item_ugly_tooth": {
+    "remove_speed": 1,
+    "stat_speed": -1
+  },
+  "item_vigilante_ring": {
+    "stat_curse": 1,
+    "stat_percent_damage": 1
+  },
+  "item_virus": {
+    "charm_evolved_on_hit": 1,
+    "stat_attack_speed": -1,
+    "stat_curse": 1
+  },
+  "item_wandering_bot": {
+    "stat_curse": 1,
+    "stat_speed": 1,
+    "wandering_bot": 1
+  },
+  "item_warrior_helmet": {
+    "stat_armor": 1,
+    "stat_curse": 1,
+    "stat_max_hp": 1,
+    "stat_speed": -1
+  },
+  "item_weird_food": {
+    "consumable_heal": 1,
+    "stat_curse": 1,
+    "stat_dodge": -1
+  },
+  "item_weird_ghost": {
+    "hp_start_next_wave": -1,
+    "stat_max_hp": 1
+  },
+  "item_wheat": {
+    "stat_elemental_damage": -1,
+    "stat_harvesting": 1,
+    "stat_melee_damage": 1,
+    "stat_ranged_damage": 1
+  },
+  "item_wheelbarrow": {
+    "stat_armor": -1,
+    "stat_curse": 1,
+    "stat_harvesting": 1
+  },
+  "item_whetstone": {
+    "knockback": -1,
+    "stat_lifesteal": 1
+  },
+  "item_whistle": {
+    "loot_alien_chance": 1,
+    "loot_alien_speed": 1,
+    "stat_curse": 1
+  },
+  "item_white_flag": {
+    "number_of_enemies": -1,
+    "stat_curse": 1,
+    "stat_harvesting": 1
+  },
+  "item_wildfire_mutation": {
+    "mutate_into_better_tier_chance": 1
+  },
+  "item_will_o_the_wisp": {
+    "stat_attack_speed": -1,
+    "stat_curse": 1,
+    "stat_elemental_damage": 1
+  },
+  "item_wings": {
+    "stat_curse": 1,
+    "stat_elemental_damage": -1,
+    "stat_range": 1,
+    "stat_speed": 1
+  },
+  "item_wisdom": {
+    "stat_curse": 1,
+    "stat_percent_damage": 1
+  },
+  "item_wolf_helmet": {
+    "stat_curse": 1,
+    "stat_elemental_damage": 1,
+    "stat_engineering": -1,
+    "stat_luck": 1
+  }
+}

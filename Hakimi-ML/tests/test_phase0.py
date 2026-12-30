@@ -158,7 +158,7 @@ class TestCatalogAndFeatures(unittest.TestCase):
             added_enc.hextech_feats[1], self.catalog.get_feat(other_id), rtol=1e-6, atol=1e-6
         )
 
-        # Shop offer: buying a third fist combines 3 x tier0 -> one tier1 weapon.
+        # Shop offer: Brotato combines 2 matching weapons -> 1 tier+1 weapon when slots full / would_combine=True.
         state2 = make_build_state(self.catalog)
         fist = {
             "my_id": "weapon_fist_1",
@@ -192,15 +192,22 @@ class TestCatalogAndFeatures(unittest.TestCase):
         after = apply_hypothetical_shop_offer(state2, offer)
         self.assertEqual(len(state2["weapons"]), 2)
         self.assertEqual(state2["gold"], 145)
-        self.assertEqual(len(after["weapons"]), 1)
-        self.assertEqual(after["weapons"][0]["tier"], 1)
-        self.assertEqual(after["weapons"][0]["weapon_id"], "weapon_fist")
+        self.assertEqual(len(after["weapons"]), 2)
+        self.assertTrue(any(w["tier"] == 1 and w["weapon_id"] == "weapon_fist" for w in after["weapons"]))
         self.assertEqual(after["gold"], 121)
         self.assertEqual(after["stats"]["stat_melee_damage"], 7.0)
         after_enc = encode_build_state(after, self.catalog)
-        self.assertEqual(float(after_enc.weapon_mask.sum()), 1.0)
+        self.assertEqual(float(after_enc.weapon_mask.sum()), 2.0)
         self.assertEqual(float(after_enc.weapon_feats[0][5]), 1.0)  # tier_1 one-hot
         self.assertTrue(np.all(np.isfinite(after_enc.stats_vec)))
+
+        # Non-full slots without would_combine append directly (no 3-to-1 combine).
+        state_nf = make_build_state(self.catalog)
+        state_nf["weapons"] = [dict(fist), dict(fist)]
+        offer_nc = dict(offer, would_combine=False)
+        after_nf = apply_hypothetical_shop_offer(state_nf, offer_nc)
+        self.assertEqual(len(after_nf["weapons"]), 3)
+        self.assertTrue(all(w["tier"] == 0 for w in after_nf["weapons"]))
 
         # Shop offer: item purchase increments inventory and applies effects.
         item_offer = {

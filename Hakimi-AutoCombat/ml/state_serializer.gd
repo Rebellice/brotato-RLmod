@@ -69,6 +69,7 @@ static func _stat_hash_map() -> Dictionary:
 	# Engine / older naming aliases that may appear in WeaponStats.scaling_stats.
 	m[Keys.generate_hash("stat_hp_regeneration")] = "stat_hp_regen"
 	m[Keys.generate_hash("stat_percent_damage")] = "stat_damage"
+	m[Keys.generate_hash("stat_levels")] = "stat_levels"
 	return m
 
 
@@ -79,6 +80,8 @@ static func stat_key_name(key) -> String:
 			return "stat_hp_regen"
 		if s == "stat_percent_damage":
 			return "stat_damage"
+		if s == "stat_levels":
+			return "stat_levels"
 		return s
 	var h = int(key)
 	var map = _stat_hash_map()
@@ -165,6 +168,7 @@ static func serialize_build_state(pi: int = 0, last_wave_info: Dictionary = {}) 
 		if stat_val == null:
 			stat_val = 0.0
 		stats[stat_key] = float(stat_val)
+	stats["stat_levels"] = float(RunData.get_player_level(pi))
 
 	var weapons: Array = []
 	var held_weapons = RunData.get_player_weapons(pi)

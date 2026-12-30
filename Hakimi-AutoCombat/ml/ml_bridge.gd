@@ -876,7 +876,7 @@ func _decide_menu(kind: String, options: Array, ctx: Dictionary) -> int:
 		payload["player_index"] = int(ctx.get("player", 0))
 	if ctx.has("character_id"):
 		payload["character_id"] = str(ctx.get("character_id", ""))
-	var resp = request_sync(payload, 1500)
+	var resp = request_sync(payload, 4000)
 	if resp.empty():
 		return -1
 	if str(resp.get("action", "")) != "pick":
@@ -958,6 +958,7 @@ func _decide_shop(options: Array, ctx: Dictionary) -> int:
 		"reroll_keep": int(ctx.get("reroll_keep", 5)),
 		"max_rerolls": int(ctx.get("max_rerolls", 15)),
 		"gold_floor": int(ctx.get("gold_floor", 0)),
+		"unlocked_slots": int(ctx.get("unlocked_slots", -1)),
 		"offers": offers
 	}
 	var resp = request_sync(payload, 1500)
@@ -1056,7 +1057,7 @@ func _decide_upgrade(options: Array, ctx: Dictionary) -> int:
 		return -1
 	var action = str(resp.get("action", ""))
 	if action == "reroll":
-		if reroll_idx < 0:
+		if reroll_idx < 0 or not can_reroll:
 			return -1
 		return reroll_idx
 	if action == "pick":

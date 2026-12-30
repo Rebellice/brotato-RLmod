@@ -95,7 +95,7 @@ PRESETS: dict[str, dict[str, Any]] = {
 }
 
 _RE_RUN_END = re.compile(
-    r"\[run_end\]\s+wave=(\d+)\s+char=(\S+)\s+dmg=([0-9.]+)\s+gold=([0-9.]+)(?:\s+effective_speedup=([0-9.]+))?"
+    r"\[run_end\]\s+wave=(\d+)\s+char=(\S+)\s+dmg=([0-9.]+)\s+gold=([0-9.]+)(?:\s+effective_speedup=([0-9.]+))?(?:\s+phys_fps=[0-9.]+)?(?:\s+won=(\d+))?"
 )
 _RE_SUMMARY = re.compile(
     r"\[summary\]\s+runs=(\d+)/\d+\s+char=\S+\s+wins=(\d+)\s+final_wave=(\d+)\s+avg_final_wave=([0-9.]+)"
@@ -299,6 +299,7 @@ class DashboardController:
         }
         self._counts_cache: dict[str, int] = {"nohex": 0, "d6": 0, "d8": 0, "stage1_target": STAGE1_TARGET}
         self._model_cache: dict[str, Any] = {"exists": False}
+        self._last_model_dir: str = ""
         self._probe_stop = threading.Event()
         self._probe_thread = threading.Thread(target=self._probe_loop, daemon=True)
         self._probe_thread.start()
@@ -321,8 +322,14 @@ class DashboardController:
                     "gamepp": _is_gamepp_running(),
                 }
                 model_meta = self._model_cache
-                if first or (not self._model_cache.get("exists")) or self.running:
-                    model_meta = _read_checkpoint_meta(ROOT / "checkpoints_rl" / "rl_agent_best.pt")
+                with self.lock:
+                    cur_preset = PRESETS.get(self.active_preset, PRESETS["stage2_d6"])
+                cur_out_dir = "checkpoints_rl_d8" if cur_preset.get("danger") == 8 else (
+                    "checkpoints_rl_nohex" if cur_preset.get("kind") == "stage1" else "checkpoints_rl"
+                )
+                if first or (not self._model_cache.get("exists")) or self.running or cur_out_dir != self._last_model_dir:
+                    model_meta = _read_checkpoint_meta(ROOT / cur_out_dir / "rl_agent_best.pt")
+                    self._last_model_dir = cur_out_dir
                     first = False
                 with self.lock:
                     self._counts_cache = {
@@ -365,7 +372,7 @@ class DashboardController:
                     "dmg": float(m_run.group(3)),
                     "gold": float(m_run.group(4)),
                     "speed": float(m_run.group(5)) if m_run.group(5) else 0.0,
-                    "won": wave >= 20,
+                    "won": (int(m_run.group(6)) == 1) if m_run.group(6) is not None else (wave >= 20),
                 }
             )
             return
@@ -455,8 +462,8 @@ class DashboardController:
             "--ucb-beta", "0.15", "--policy-device", str(p.get("policy_device", "cuda")), "--gpu-resident",
             "--train-max-recent-runs", str(p.get("train_max_recent_runs", 2800)),
             "--auto-dr-recent-runs", "1800",
-            "--temp-start", "0.10", "--temp-end", "0.02",
-            "--eps-start", "0.10", "--eps-end", "0.05",
+            "--temp-start", "0.04", "--temp-end", "0.01",
+            "--eps-start", "0.05", "--eps-end", "0.02",
             "--watchdog-sec", "75",
         ]
         if p.get("normal_prio", True):

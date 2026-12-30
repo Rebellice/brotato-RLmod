@@ -202,7 +202,11 @@ def _scan_round_replay_metrics(replay_dir: Path, since_ts: float) -> dict[str, A
                             elif a == "reroll":
                                 f_rr += 1
                                 f_rr_spend += float(req.get("reroll_price") or 0.0)
-                                if len(offers) >= 4 and all(bool(o.get("locked", False)) for o in offers):
+                                u_slots = req.get("unlocked_slots")
+                                if u_slots is not None and int(u_slots) >= 0:
+                                    if int(u_slots) == 0:
+                                        f_all_lk_rr += 1
+                                elif len(offers) > 0 and all(bool(o.get("locked", False)) for o in offers):
                                     f_all_lk_rr += 1
                             elif a == "lock":
                                 f_lk += 1
@@ -884,7 +888,7 @@ async def _run_async_pipeline(
         summary = json.loads(summary_path.read_text(encoding="utf-8"))
         # Snapshot scan_ts BEFORE scanning so runs completing during scan are not skipped next round.
         scan_ts = time.time()
-        rm = _scan_round_replay_metrics(replay_dir, window_start_ts)
+        rm = await asyncio.to_thread(_scan_round_replay_metrics, replay_dir, window_start_ts)
         if rm["round_runs"] == 0 and window_runs:
             w_vals = [int(r.get("final_wave", r.get("wave", 0)) or 0) for r in window_runs]
             rm["round_runs"] = len(window_runs)

@@ -434,6 +434,13 @@ class HakimiMLServer:
                 if rid in self._drain_run_ids:
                     self._drain_run_ids.discard(rid)
                     self._check_drain_complete()
+            open_rid = conn_state.get("run_id")
+            if open_rid:
+                rid_s = str(open_rid)
+                self._close_episode_file(rid_s)
+                self._runs.pop(rid_s, None)
+                if hasattr(self, "_run_activity"):
+                    self._run_activity.pop(rid_s, None)
             try:
                 writer.close()
                 await writer.wait_closed()
@@ -695,16 +702,16 @@ class HakimiMLServer:
             msg.get("avg_speedup", msg.get("effective_speedup", run.get("last_effective_speedup", 0.0)))
         )
         phys_fps = _num(msg.get("phys_fps", run.get("last_phys_fps", 0.0)))
-        print(
-            f"[run_end] wave={final_wave} char={char} dmg={total_dmg:.2f} "
-            f"gold={total_gold:.0f} effective_speedup={effective_speedup:.2f} "
-            f"phys_fps={phys_fps:.1f}",
-            flush=True,
-        )
         if "won" in msg:
             won = bool(msg.get("won"))
         else:
             won = str(run.get("last_result", "")).strip().lower() == "won"
+        print(
+            f"[run_end] wave={final_wave} char={char} dmg={total_dmg:.2f} "
+            f"gold={total_gold:.0f} effective_speedup={effective_speedup:.2f} "
+            f"phys_fps={phys_fps:.1f} won={int(won)}",
+            flush=True,
+        )
         self._runs_completed += 1
         if won:
             self._run_wins += 1
@@ -809,7 +816,7 @@ class HakimiMLServer:
     def _write_record(self, run_id: str, record: Mapping[str, Any]) -> None:
         handle = self._get_episode_file(run_id)
         handle.write(json.dumps(record, ensure_ascii=False) + "\n")
-        if record.get("type") in ("wave_end", "run_end"):
+        if record.get("type") in ("run_start", "wave_end", "run_end"):
             handle.flush()
 
     def _log_event(self, run_id: str, record: Mapping[str, Any]) -> None:
