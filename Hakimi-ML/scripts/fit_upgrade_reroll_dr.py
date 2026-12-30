@@ -298,8 +298,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--extra-dirs", nargs="*", default=[])
     p.add_argument("--cache-dir", default="checkpoints_rl/rl_cache")
     p.add_argument("--max-recent-runs", type=int, default=1800)
-    p.add_argument("--pk-scope", choices=["upgrade_only", "all_act0", "upgrade_nonzero_tier"], default="upgrade_only",
-                   help="Control-variate baseline scope (upgrade_only avoids shop_buy residual contamination)")
+    p.add_argument("--pk-scope", choices=["all_act0", "upgrade_only", "upgrade_nonzero_tier"], default="all_act0",
+                   help="Control-variate baseline scope (all_act0 includes tier-0-only upgrades on clean features)")
     p.add_argument("--target-danger", type=int, default=6)
     p.add_argument("--gamma", type=float, default=WAVE_REWARD_GAMMA)
     p.add_argument("--eb-shrinkage", type=float, default=50.0)

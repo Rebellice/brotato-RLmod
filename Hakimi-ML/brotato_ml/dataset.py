@@ -112,10 +112,10 @@ def apply_effects_to_state(build_state: Mapping[str, Any], effects: Any) -> dict
             old_hp_max = _finite(state.get("hp_max", 0.0), 0.0)
             new_hp_max = max(1.0, old_hp_max + delta)
             state["hp_max"] = _coerce_number_like(state.get("hp_max"), new_hp_max)
-            if delta > 0.0 and "hp_cur" in state:
+            if "hp_cur" in state:
                 old_hp_cur = _finite(state.get("hp_cur", 0.0), 0.0)
-                new_hp_cur = min(new_hp_max, old_hp_cur + delta)
-                state["hp_cur"] = _coerce_number_like(state.get("hp_cur"), new_hp_cur)
+                new_hp_cur = min(new_hp_max, old_hp_cur + delta) if delta > 0.0 else min(new_hp_max, old_hp_cur)
+                state["hp_cur"] = _coerce_number_like(state.get("hp_cur"), max(1.0, new_hp_cur))
     return state
 
 

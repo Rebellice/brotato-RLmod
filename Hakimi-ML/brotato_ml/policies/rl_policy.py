@@ -701,7 +701,16 @@ class PureRLPolicy:
             states.append(apply_hypothetical_shop_offer(build_state, hypothetical))
 
         outputs = self._forward_states(states)
-        q_all = outputs["q_min"].detach().cpu().numpy().reshape(-1).tolist()
+        q_sym_t = outputs.get("q_twin_mean")
+        if q_sym_t is not None and "q_std" in outputs:
+            q_shop_t = q_sym_t + float(outputs.get("_ucb_beta", self.ucb_beta)) * outputs["q_std"]
+        elif q_sym_t is not None:
+            q_shop_t = q_sym_t
+        elif "q1" in outputs and "q2" in outputs:
+            q_shop_t = 0.5 * (outputs["q1"] + outputs["q2"])
+        else:
+            q_shop_t = outputs["q_min"]
+        q_all = q_shop_t.detach().cpu().numpy().reshape(-1).tolist()
         meta_q = self._score_meta_outputs(
             outputs, self._meta_feats_tensor(req, build_state)
         )
@@ -1620,7 +1629,16 @@ class PureRLPolicy:
             )
 
         outputs = self._forward_states(all_states)
-        q_all = outputs["q_min"].detach().cpu().numpy().reshape(-1).tolist()
+        q_sym_t = outputs.get("q_twin_mean")
+        if q_sym_t is not None and "q_std" in outputs:
+            q_shop_t = q_sym_t + float(outputs.get("_ucb_beta", self.ucb_beta)) * outputs["q_std"]
+        elif q_sym_t is not None:
+            q_shop_t = q_sym_t
+        elif "q1" in outputs and "q2" in outputs:
+            q_shop_t = 0.5 * (outputs["q1"] + outputs["q2"])
+        else:
+            q_shop_t = outputs["q_min"]
+        q_all = q_shop_t.detach().cpu().numpy().reshape(-1).tolist()
         meta_batch = torch.from_numpy(np.stack(meta_feats_list, axis=0)).to(
             device=self.device, dtype=torch.float32
         )

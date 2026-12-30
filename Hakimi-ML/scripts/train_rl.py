@@ -678,11 +678,13 @@ def _train_single_member(
 
         # Epoch-0 real-validation regression guard when warm-starting.
         best_core_loss = float("inf")
+        guard_val_loss = float("inf")
         if loaded:
             init_val_metrics = _evaluate(model, target_model, val_view, device, **eval_kwargs)
             init_val_loss = _safe_float(init_val_metrics.get("loss", float("inf")), float("inf"))
             if math.isfinite(init_val_loss):
                 best_val_loss = init_val_loss
+                guard_val_loss = init_val_loss
                 best_core_loss = _safe_float(init_val_metrics["v_loss"] + init_val_metrics["q_loss"], float("inf"))
                 best_epoch = 0
                 best_metrics = dict(init_val_metrics)
@@ -809,11 +811,11 @@ def _train_single_member(
             )
             is_improved = (
                 best_sd is None
-                or val_loss < best_val_loss
+                or val_loss < guard_val_loss
                 or (
                     loaded
                     and core_loss < best_core_loss - 5e-4
-                    and val_loss <= best_val_loss + 0.015
+                    and val_loss <= guard_val_loss + 0.015
                 )
             )
             mark = " *" if is_improved else ""
@@ -846,7 +848,8 @@ def _train_single_member(
                 _atomic_torch_save(checkpoint_payload, latest_path)
 
             if is_improved:
-                best_val_loss = min(best_val_loss, val_loss)
+                guard_val_loss = min(guard_val_loss, val_loss)
+                best_val_loss = val_loss
                 best_core_loss = min(best_core_loss, core_loss)
                 best_epoch = epoch
                 best_metrics = dict(val_metrics)
