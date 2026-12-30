@@ -651,6 +651,44 @@ async def _spawn_train_subprocess(
             proc_holder.clear()
 
 
+def _ckpt_is_healthy(ckpt_path: Path, *, max_abs: float = 1e3) -> tuple[bool, str]:
+    """Verify a saved checkpoint has finite bounded weights and sane val_loss."""
+    try:
+        import math
+        import torch
+
+        if not ckpt_path.exists():
+            return False, "missing file"
+        ckpt = torch.load(str(ckpt_path), map_location="cpu", weights_only=False)
+        if not isinstance(ckpt, Mapping):
+            return False, "not a mapping"
+        vl = ckpt.get("val_loss")
+        if vl is not None:
+            fv = float(vl)
+            if (not math.isfinite(fv)) or fv <= 1e-4:
+                return False, f"invalid val_loss={fv}"
+        sds: list[Mapping[str, Any]] = []
+        ens = ckpt.get("ensemble_state_dicts")
+        if isinstance(ens, list) and ens:
+            sds = [s for s in ens if isinstance(s, Mapping)]
+        elif isinstance(ckpt.get("model_state_dict"), Mapping):
+            sds = [ckpt["model_state_dict"]]
+        if not sds:
+            return False, "no state_dict"
+        for mi, sd in enumerate(sds):
+            for name, val in sd.items():
+                if isinstance(val, torch.Tensor) and val.is_floating_point():
+                    if not bool(torch.isfinite(val).all().item()):
+                        return False, f"m={mi} non-finite {name}"
+                    if val.numel() > 0:
+                        mx = float(val.abs().max().item())
+                        if (not math.isfinite(mx)) or mx >= max_abs:
+                            return False, f"m={mi} extreme {name}={mx:.3e}"
+        return True, "ok"
+    except Exception as exc:
+        return False, f"load error: {exc}"
+
+
 def _ckpt_arch_mismatch(ckpt_path: Path, args: argparse.Namespace) -> bool:
     try:
         import torch
@@ -866,6 +904,12 @@ async def _run_async_pipeline(
 
     async def _run_gpu_round(round_idx: int, mode_label: str, epochs: int, temp: float, eps: float, ucb: float) -> bool:
         init_ckpt = str(best_ckpt if best_ckpt.exists() else latest_ckpt)
+        prev_good_bak = out_dir / ".rl_agent_prev_good.pt"
+        if best_ckpt.exists():
+            try:
+                shutil.copy2(best_ckpt, prev_good_bak)
+            except OSError:
+                pass
         argv = _train_argv(
             args,
             replay_dir,
@@ -883,9 +927,28 @@ async def _run_async_pipeline(
         )
         rc, dt = await _spawn_train_subprocess(argv, f"gpu r={round_idx}", active_learner_proc, script_name="train_rl.py")
         if rc != 0:
-            print(f"[async_rl] WARNING: GPU trainer round {round_idx} exited with code {rc} after {dt:.1f}s", flush=True)
+            print(f"[async_rl] WARNING: GPU trainer round {round_idx} exited with code {rc} after {dt:.1f}s; keeping previous good checkpoint", flush=True)
+            if prev_good_bak.exists():
+                try:
+                    os.replace(prev_good_bak, best_ckpt)
+                except OSError:
+                    pass
             return False
         summary = json.loads(summary_path.read_text(encoding="utf-8"))
+        reload_target = best_ckpt if best_ckpt.exists() else latest_ckpt
+        ok_ckpt, ckpt_reason = _ckpt_is_healthy(reload_target)
+        if not ok_ckpt:
+            print(
+                f"[async_rl] CRITICAL: round {round_idx} checkpoint rejected ({ckpt_reason}); "
+                "restoring previous good checkpoint and skipping hot-reload",
+                flush=True,
+            )
+            if prev_good_bak.exists():
+                try:
+                    os.replace(prev_good_bak, best_ckpt)
+                except OSError:
+                    pass
+            return False
         # Snapshot scan_ts BEFORE scanning so runs completing during scan are not skipped next round.
         scan_ts = time.time()
         rm = await asyncio.to_thread(_scan_round_replay_metrics, replay_dir, window_start_ts)
@@ -906,7 +969,6 @@ async def _run_async_pipeline(
         )
         history.append(rec)
         _atomic_write_json(history_path, history)
-        reload_target = best_ckpt if best_ckpt.exists() else latest_ckpt
         dr_runs = int(getattr(args, "auto_dr_recent_runs", 1800))
         if (
             dr_runs > 0
@@ -921,9 +983,27 @@ async def _run_async_pipeline(
             if dr_rc != 0:
                 print(
                     f"[async_rl] WARNING: auto DR calibration round {round_idx} exited with code {dr_rc} "
-                    f"after {dr_dt:.1f}s; continuing with uncalibrated adv_paid head",
+                    f"after {dr_dt:.1f}s; skipping DR overwrite and checking base checkpoint health",
                     flush=True,
                 )
+            ok_dr, dr_reason = _ckpt_is_healthy(reload_target)
+            if not ok_dr:
+                print(
+                    f"[async_rl] CRITICAL: post-DR checkpoint corrupted ({dr_reason}); "
+                    "restoring previous good checkpoint and skipping hot-reload",
+                    flush=True,
+                )
+                if prev_good_bak.exists():
+                    try:
+                        os.replace(prev_good_bak, best_ckpt)
+                    except OSError:
+                        pass
+                return False
+        if prev_good_bak.exists():
+            try:
+                prev_good_bak.unlink()
+            except OSError:
+                pass
         snap_path = _save_round_snapshot(
             reload_target, out_dir, session_tag, round_idx, keep_snapshots
         )

@@ -185,6 +185,34 @@ def _atomic_torch_save(payload: Any, dst: Path) -> None:
     _atomic_replace(tmp, dst)
 
 
+def _state_dict_is_healthy(sd: Mapping[str, Any] | None, *, max_abs: float = 1e3) -> tuple[bool, str]:
+    """Verify every floating-point tensor in a state dict is finite and bounded."""
+    if not isinstance(sd, Mapping) or not sd:
+        return False, "empty state_dict"
+    for name, val in sd.items():
+        if isinstance(val, torch.Tensor) and val.is_floating_point():
+            if not bool(torch.isfinite(val).all().item()):
+                return False, f"non-finite tensor: {name}"
+            if val.numel() > 0:
+                mx = float(val.abs().max().item())
+                if not math.isfinite(mx) or mx >= max_abs:
+                    return False, f"extreme tensor {name}: max_abs={mx:.3e}"
+    return True, "ok"
+
+
+def _metrics_are_healthy(metrics: Mapping[str, Any] | None) -> tuple[bool, str]:
+    """Reject disguised NaN->0.0 losses and exploded ROCm/HIP corruption metrics."""
+    if not isinstance(metrics, Mapping):
+        return False, "missing metrics"
+    loss = _safe_float(metrics.get("loss", float("nan")), float("nan"))
+    v_loss = _safe_float(metrics.get("v_loss", float("nan")), float("nan"))
+    if not math.isfinite(loss) or loss <= 1e-4:
+        return False, f"suspicious loss={loss}"
+    if not math.isfinite(v_loss) or v_loss > 100.0:
+        return False, f"exploded v_loss={v_loss}"
+    return True, "ok"
+
+
 def _atomic_write_text(text: str, dst: Path) -> None:
     dst.parent.mkdir(parents=True, exist_ok=True)
     tmp = dst.with_name(f".{dst.name}.{os.getpid()}.tmp")
@@ -680,8 +708,19 @@ def _train_single_member(
         best_core_loss = float("inf")
         guard_val_loss = float("inf")
         if loaded:
+            ok_init_sd, init_sd_reason = _state_dict_is_healthy(model.state_dict())
+            if not ok_init_sd:
+                raise RuntimeError(
+                    f"[train_rl] ABORT member {member_idx + 1}: loaded init weights corrupted ({init_sd_reason})"
+                )
             init_val_metrics = _evaluate(model, target_model, val_view, device, **eval_kwargs)
             init_val_loss = _safe_float(init_val_metrics.get("loss", float("inf")), float("inf"))
+            ok_init_m, init_m_reason = _metrics_are_healthy(init_val_metrics)
+            if not ok_init_m:
+                raise RuntimeError(
+                    f"[train_rl] ABORT member {member_idx + 1}: epoch-0 baseline unhealthy ({init_m_reason}, metrics={init_val_metrics}); "
+                    "possible ROCm/HIP silent kernel/VRAM glitch — refusing to overwrite checkpoint"
+                )
             if math.isfinite(init_val_loss):
                 best_val_loss = init_val_loss
                 guard_val_loss = init_val_loss
@@ -724,6 +763,7 @@ def _train_single_member(
                 "aux_loss": zero_t.clone(),
             }
             seen = 0
+            bad_batches = 0
             for raw_batch in train_view.iter_batches(batch_size, shuffle=True, generator=idx_gen):
                 batch = raw_batch if train_view.device == device else _move_batch(raw_batch, device)
                 optimizer.zero_grad(set_to_none=True)
@@ -737,28 +777,34 @@ def _train_single_member(
                         return_scale=RETURN_SCALE,
                         return_tensor_metrics=True,
                     )
-                if use_gpu_resident and not scaler.is_enabled():
-                    loss.backward()
-                    torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-                    optimizer.step()
-                elif scaler.is_enabled():
+                if not bool(torch.isfinite(loss).item()):
+                    bad_batches += 1
+                    optimizer.zero_grad(set_to_none=True)
+                    if bad_batches > 50:
+                        raise RuntimeError(
+                            f"[train_rl] ABORT member {member_idx + 1} ep {epoch}: >50 non-finite losses"
+                        )
+                    continue
+                if scaler.is_enabled():
                     scaler.scale(loss).backward()
                     scaler.unscale_(optimizer)
                     torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
                     scaler.step(optimizer)
                     scaler.update()
                 else:
-                    if not torch.isfinite(loss):
-                        optimizer.zero_grad(set_to_none=True)
-                        continue
                     loss.backward()
                     bad_grad = False
                     for param in model.parameters():
-                        if param.grad is not None and not torch.all(torch.isfinite(param.grad)):
+                        if param.grad is not None and not bool(torch.isfinite(param.grad).all().item()):
                             bad_grad = True
                             break
                     if bad_grad:
+                        bad_batches += 1
                         optimizer.zero_grad(set_to_none=True)
+                        if bad_batches > 50:
+                            raise RuntimeError(
+                                f"[train_rl] ABORT member {member_idx + 1} ep {epoch}: >50 non-finite grad steps"
+                            )
                         continue
                     torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
                     optimizer.step()
@@ -780,7 +826,13 @@ def _train_single_member(
                         running_t[key] = running_t[key] + float(val) * float(bsz)
                 seen += bsz
 
+            if seen <= 0:
+                raise RuntimeError(
+                    f"[train_rl] ABORT member {member_idx + 1} ep {epoch}: 0 valid batches processed (bad_batches={bad_batches})"
+                )
             scheduler.step()
+            if device.type == "cuda" and torch.cuda.is_available():
+                torch.cuda.synchronize()
             denom = max(1, seen)
             train_metrics = {
                 key: _safe_float(float(val.detach().cpu().item()) / denom)
@@ -828,6 +880,13 @@ def _train_single_member(
             )
 
             cpu_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+            ok_ep_sd, ep_sd_reason = _state_dict_is_healthy(cpu_sd)
+            ok_ep_m, ep_m_reason = _metrics_are_healthy(val_metrics)
+            if not ok_ep_sd or not ok_ep_m:
+                raise RuntimeError(
+                    f"[train_rl] ABORT member {member_idx + 1} ep {epoch}: unhealthy checkpoint "
+                    f"(sd={ep_sd_reason}, metrics={ep_m_reason}, val={val_metrics})"
+                )
             latest_sd = cpu_sd
             if ensemble_size == 1:
                 checkpoint_payload = {
@@ -1180,6 +1239,14 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
         latest_payload = dict(best_payload)
         latest_payload["model_state_dict"] = members[best_member_idx]["latest_sd"]
         latest_payload["ensemble_state_dicts"] = [m["latest_sd"] for m in members]
+        for mi, m in enumerate(members):
+            ok_sd, sd_reason = _state_dict_is_healthy(m["best_sd"])
+            ok_m, m_reason = _metrics_are_healthy(m["best_metrics"])
+            if not ok_sd or not ok_m:
+                raise RuntimeError(
+                    f"[train_rl] ABORT ensemble save: member {mi + 1} unhealthy "
+                    f"(sd={sd_reason}, metrics={m_reason}); refusing to overwrite {best_path}"
+                )
         _atomic_torch_save(latest_payload, latest_path)
         _atomic_torch_save(best_payload, best_path)
 
