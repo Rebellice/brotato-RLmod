@@ -330,6 +330,48 @@ class PureRLPolicy:
             "score": float(chosen["score"]),
         }
 
+    def _select_upgrade_candidate(
+        self, candidates: Sequence[Mapping[str, Any]]
+    ) -> dict[str, Any]:
+        """Select an upgrade action without letting eps/temp noise accidentally trigger ``reroll``.
+
+        Symmetric to ``_select_shop_candidate``'s guard against accidental ``go``:
+        - Compute greedy argmax over ALL candidates (including ``reroll``).
+        - If greedy is ``reroll`` (model genuinely judges the panel worse than rerolling),
+          return ``reroll`` (explore=False).
+        - Otherwise, explore strictly within the ``pick`` subset so good panels (e.g. tier=3)
+          are never randomly rerolled by scale-normalized temperature noise.
+        """
+        if not candidates:
+            return {"action": "pick", "index": -1, "explore": False, "score": 0.0}
+        clean_scores = [_finite(c.get("score", 0.0), 0.0) for c in candidates]
+        greedy_pos = max(range(len(candidates)), key=lambda i: clean_scores[i])
+        greedy_cand = candidates[greedy_pos]
+        if str(greedy_cand.get("action", "")) == "reroll":
+            return {
+                "action": "reroll",
+                "index": int(greedy_cand.get("index", -1)),
+                "explore": False,
+                "score": float(clean_scores[greedy_pos]),
+            }
+        picks = [c for c in candidates if str(c.get("action", "")) != "reroll"]
+        if not picks:
+            return {
+                "action": str(greedy_cand.get("action", "pick")),
+                "index": int(greedy_cand.get("index", -1)),
+                "explore": False,
+                "score": float(clean_scores[greedy_pos]),
+            }
+        sub_scores = [_finite(c.get("score", 0.0), 0.0) for c in picks]
+        choice_pos, explored = self._sample_index(sub_scores)
+        chosen = picks[choice_pos]
+        return {
+            "action": str(chosen["action"]),
+            "index": int(chosen["index"]),
+            "explore": bool(explored),
+            "score": float(chosen["score"]),
+        }
+
     def _forward_states(self, states: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         with self._model_lock:
             models = list(self.models)
@@ -986,15 +1028,7 @@ class PureRLPolicy:
                 {"action": "reroll", "index": -1, "score": upgrade_reroll_q}
             )
 
-        scores = [candidate["score"] for candidate in candidates]
-        choice_pos, explored = self._sample_index(scores)
-        chosen = candidates[choice_pos]
-        return {
-            "action": str(chosen["action"]),
-            "index": int(chosen["index"]),
-            "explore": bool(explored),
-            "score": float(chosen["score"]),
-        }
+        return self._select_upgrade_candidate(candidates)
 
     def decide_crate(self, req: Mapping[str, Any]) -> dict[str, Any]:
         item = req.get("item") if isinstance(req.get("item"), Mapping) else {}
@@ -1605,15 +1639,7 @@ class PureRLPolicy:
                             "score": rr_score,
                         }
                     )
-                scores = [c["score"] for c in candidates]
-                choice_pos, explored = self._sample_index(scores)
-                chosen = candidates[choice_pos]
-                results[info["r_idx"]] = {
-                    "action": str(chosen["action"]),
-                    "index": int(chosen["index"]),
-                    "explore": bool(explored),
-                    "score": float(chosen["score"]),
-                }
+                results[info["r_idx"]] = self._select_upgrade_candidate(candidates)
 
         return [
             r
