@@ -844,7 +844,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-real-rr-eval", type=int, default=1200)
     p.add_argument("--mc-panels", type=int, default=8)
     p.add_argument("--lb-lam-grid", default="0.1,0.3,1,3,10,30,100,300,1000,3000")
-    p.add_argument("--recommended-pess-beta", type=float, default=1.0)
+    p.add_argument("--recommended-pess-beta", type=float, default=2.0)
     p.add_argument("--no-double-q", dest="double_q", action="store_false")
     p.set_defaults(double_q=True)
     p.add_argument("--pk-scope", choices=["all_act0", "upgrade_only", "upgrade_nonzero_tier"], default="all_act0")
