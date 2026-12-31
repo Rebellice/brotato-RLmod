@@ -68,6 +68,7 @@ class PureRLPolicy:
         target_danger: int = 6,
         allow_upgrade_reroll: bool = True,
         upgrade_reroll_pess_beta: float | None = None,
+        shop_buy_order_lookahead: bool = False,
     ) -> None:
         self.catalog = catalog if catalog is not None else load_catalog()
         self.checkpoint_path = str(checkpoint_path)
@@ -89,6 +90,7 @@ class PureRLPolicy:
         )
         self.target_danger = int(target_danger)
         self.allow_upgrade_reroll = bool(allow_upgrade_reroll)
+        self.shop_buy_order_lookahead = bool(shop_buy_order_lookahead)
         self._explicit_upgrade_reroll_pess_beta = upgrade_reroll_pess_beta is not None
         self.upgrade_reroll_pess_beta = (
             max(0.0, _finite(upgrade_reroll_pess_beta, 1.5))
@@ -689,6 +691,96 @@ class PureRLPolicy:
             "expected_reroll_gain": float(expected_gain),
         }
 
+    @staticmethod
+    def _can_buy_second_offer(state_after_first: Mapping[str, Any], offer: Mapping[str, Any], price: float) -> bool:
+        gold_left = max(0.0, _finite(state_after_first.get("gold", 0.0), 0.0))
+        if gold_left + 1e-9 < float(price):
+            return False
+        kind = str(offer.get("kind", "") or "").strip().lower()
+        oid = str(offer.get("id", "") or offer.get("weapon_id", "") or "")
+        is_weapon = kind == "weapon" or oid.startswith("weapon_")
+        if not is_weapon:
+            return True
+        weapons = state_after_first.get("weapons")
+        w_list = weapons if isinstance(weapons, list) else []
+        slots = max(1, int(_finite(state_after_first.get("weapon_slots", 6), 6)))
+        if len(w_list) < slots:
+            return True
+        # Full slots: only legal if 2-to-1 combine exists with matching (weapon_id, tier < 3).
+        new_wid = str(offer.get("weapon_id") or oid)
+        new_wid = re.sub(r"_[0-9]+$", "", new_wid)
+        new_tier = max(0, min(3, int(_finite(offer.get("tier", 0), 0))))
+        if new_tier >= 3:
+            return False
+        for w in w_list:
+            if not isinstance(w, Mapping):
+                continue
+            w_id = str(w.get("weapon_id") or w.get("my_id") or "")
+            w_id = re.sub(r"_[0-9]+$", "", w_id)
+            w_tier = max(0, min(3, int(_finite(w.get("tier", 0), 0))))
+            if w_id == new_wid and w_tier == new_tier:
+                return True
+        return False
+
+    def _rerank_chosen_buy_with_2step(
+        self,
+        build_state: Mapping[str, Any],
+        buyables: Sequence[Mapping[str, Any]],
+        afterstates: Sequence[Mapping[str, Any]],
+        chosen_buy_index: int,
+    ) -> int:
+        """Zero-bias in-shop 2-step buy-order planner.
+
+        ONLY runs AFTER the policy has already chosen action='buy' (so it NEVER
+        inflates 'buy' relative to 'reroll'/'lock'/'go'). Among buyable pairs
+        (i -> k), picks the first item i whose best legal 2-step terminal state
+        has the highest pure q_twin_mean value (catching 2-to-1 weapon combines,
+        set synergies, and discount/economy ordering).
+        """
+        if len(buyables) < 2:
+            return int(chosen_buy_index)
+        second_states: list[Mapping[str, Any]] = []
+        owners: list[int] = []
+        for i in range(len(buyables)):
+            st_i = afterstates[i]
+            for k in range(len(buyables)):
+                if k == i:
+                    continue
+                off_k = buyables[k]["offer"]
+                pr_k = float(buyables[k]["price"])
+                if not self._can_buy_second_offer(st_i, off_k, pr_k):
+                    continue
+                second_states.append(apply_hypothetical_shop_offer(st_i, off_k))
+                owners.append(i)
+        if not second_states:
+            return int(chosen_buy_index)
+        out2 = self._forward_states(second_states)
+        q2_t = out2.get("q_twin_mean")
+        if q2_t is None:
+            if "q1" in out2 and "q2" in out2:
+                q2_t = 0.5 * (out2["q1"] + out2["q2"])
+            else:
+                q2_t = out2["q_min"]
+        q2_vals = q2_t.detach().cpu().numpy().reshape(-1).tolist()
+        best_next: dict[int, float] = {}
+        for owner, val in zip(owners, q2_vals):
+            v = float(val)
+            if owner not in best_next or v > best_next[owner]:
+                best_next[owner] = v
+        if not best_next:
+            return int(chosen_buy_index)
+        # Keep the originally chosen item on ties or when it has no valid pair only if strictly better.
+        best_owner = max(best_next, key=lambda idx: best_next[idx])
+        chosen_pos = next(
+            (i for i, it in enumerate(buyables) if int(it["index"]) == int(chosen_buy_index)),
+            -1,
+        )
+        if chosen_pos in best_next and best_next[best_owner] <= best_next[chosen_pos] + 1e-6:
+            return int(chosen_buy_index)
+        if chosen_pos not in best_next:
+            return int(chosen_buy_index)
+        return int(buyables[best_owner]["index"])
+
     def decide_shop(self, req: Mapping[str, Any]) -> dict[str, Any]:
         offers_raw = req.get("offers")
         offers_raw_list = offers_raw if isinstance(offers_raw, list) else []
@@ -751,11 +843,10 @@ class PureRLPolicy:
         candidates: list[dict[str, Any]] = []
         cursor = 1
         for item in buyables:
-            score = float(q_all[cursor])
-            cursor += 1
             candidates.append(
-                {"action": "buy", "index": int(item["index"]), "score": score}
+                {"action": "buy", "index": int(item["index"]), "score": float(q_all[cursor])}
             )
+            cursor += 1
         if lockables:
             lock_feats_batch = torch.from_numpy(
                 np.stack(
@@ -797,7 +888,17 @@ class PureRLPolicy:
         if not is_free_reroll:
             candidates.append({"action": "go", "index": -1, "score": shop_go_q})
 
-        return self._select_shop_candidate(candidates)
+        picked = self._select_shop_candidate(candidates)
+        if (
+            getattr(self, "shop_buy_order_lookahead", False)
+            and picked.get("action") == "buy"
+            and len(buyables) >= 2
+        ):
+            new_idx = self._rerank_chosen_buy_with_2step(
+                build_state, buyables, states[1 : 1 + len(buyables)], int(picked["index"])
+            )
+            picked["index"] = int(new_idx)
+        return picked
 
     def decide_upgrade(self, req: Mapping[str, Any]) -> dict[str, Any]:
         offers_raw = req.get("offers")
@@ -1699,7 +1800,8 @@ class PureRLPolicy:
         for info in pending:
             candidates: list[dict[str, Any]] = []
             buy_start = info["buy_start"]
-            for i, item in enumerate(info["buyables"]):
+            buy_items = info["buyables"]
+            for i, item in enumerate(buy_items):
                 candidates.append(
                     {
                         "action": "buy",
@@ -1737,7 +1839,21 @@ class PureRLPolicy:
                         "score": float(meta_q_all[meta_pos, 1]),
                     }
                 )
-            results.append(self._select_shop_candidate(candidates))
+            picked = self._select_shop_candidate(candidates)
+            if (
+                getattr(self, "shop_buy_order_lookahead", False)
+                and picked.get("action") == "buy"
+                and len(buy_items) >= 2
+            ):
+                picked["index"] = int(
+                    self._rerank_chosen_buy_with_2step(
+                        all_states[buy_start - 1],
+                        buy_items,
+                        all_states[buy_start : buy_start + len(buy_items)],
+                        int(picked["index"]),
+                    )
+                )
+            results.append(picked)
         return results
 
 

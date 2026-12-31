@@ -379,7 +379,15 @@ def _fit_local_bellman(args: argparse.Namespace) -> None:
     rr_biases: list[float] = []
     ens_preds_all: list[np.ndarray] = []
     ens_cur_adv_all: list[np.ndarray] = []
+    use_double_q = bool(getattr(args, "double_q", True)) and len(sds) > 1
 
+    # Pre-load ensemble and compute Q on fit_enc_cpu (+ rr_enc_cpu) once so
+    # Double-Q cross-valuation can score member m's argmax with mean(Q_{-m}).
+    models_ens: list[BuildRLNet] = []
+    q_fit_ens: list[np.ndarray] = []
+    h_fit_ens: list[np.ndarray] = []
+    q_rr_ens: list[np.ndarray] = []
+    h_rr_ens: list[np.ndarray] = []
     for mi, sd in enumerate(sds):
         model = BuildRLNet(**model_kwargs).to(device)
         model.load_state_dict(sd)
@@ -388,14 +396,46 @@ def _fit_local_bellman(args: argparse.Namespace) -> None:
             model, fit_enc_cpu, device, batch_size=1024, need_h_indices=base_indices
         )
         assert h_fit_b is not None
+        models_ens.append(model)
+        q_fit_ens.append(q_fit)
+        h_fit_ens.append(h_fit_b)
+        if rr_enc_cpu is not None and mf_rr_t is not None and rr_spans:
+            q_rr, h_rr_b = _forward_encoded(
+                model, rr_enc_cpu, device, batch_size=1024, need_h_indices=rr_base_indices
+            )
+            assert h_rr_b is not None
+            q_rr_ens.append(q_rr)
+            h_rr_ens.append(h_rr_b)
+
+    q_fit_stack = np.stack(q_fit_ens, axis=0)  # (E, N_fit)
+    q_fit_sum = q_fit_stack.sum(axis=0)
+    n_ens = len(models_ens)
+    q_rr_stack = np.stack(q_rr_ens, axis=0) if q_rr_ens else None
+    q_rr_sum = q_rr_stack.sum(axis=0) if q_rr_stack is not None else None
+    fit_waves = [int(s[1].get("wave", 1) or 1) for s in fit_samples[: len(states_meta)]]
+
+    for mi, model in enumerate(models_ens):
+        q_fit = q_fit_ens[mi]
+        h_fit_b = h_fit_ens[mi]
+        if use_double_q:
+            q_other = (q_fit_sum - q_fit) / float(n_ens - 1)
+        else:
+            q_other = q_fit
 
         y_mc = np.empty((len(states_meta),), dtype=np.float32)
         cur_adv_all = np.empty((len(states_meta),), dtype=np.float32)
         for i, (base_idx, cur_start, cur_len, mc_spans) in enumerate(states_meta):
-            q_paid = float(q_fit[base_idx + 1])
-            cur_adv_all[i] = float(np.max(q_fit[cur_start : cur_start + cur_len])) - q_paid
-            p_maxes = [float(np.max(q_fit[s0 : s0 + ln])) for s0, ln in mc_spans]
-            y_mc[i] = float(np.mean(p_maxes)) - q_paid
+            q_paid_other = float(q_other[base_idx + 1])
+            q_paid_self = float(q_fit[base_idx + 1])
+            cur_adv_all[i] = float(np.max(q_fit[cur_start : cur_start + cur_len])) - q_paid_self
+            # Double-Q cross-valuation: member m selects argmax_j, independent
+            # other members evaluate the gain Q_{-m}(after) - Q_{-m}(paid).
+            # This eliminates max-4 winner's curse AND inter-member offset bias.
+            p_advs = []
+            for s0, ln in mc_spans:
+                j_star = int(np.argmax(q_fit[s0 : s0 + ln]))
+                p_advs.append(float(q_other[s0 + j_star]) - q_paid_other)
+            y_mc[i] = float(np.mean(p_advs))
 
         y_mc_t = torch.from_numpy(y_mc).to(device=device, dtype=torch.float32)
         h_t = torch.from_numpy(h_fit_b).to(device=device, dtype=torch.float32)
@@ -438,22 +478,18 @@ def _fit_local_bellman(args: argparse.Namespace) -> None:
             real_note = ""
             corr_real = 0.0
             bias_real = 0.0
-            if rr_enc_cpu is not None and mf_rr_t is not None and rr_spans:
-                q_rr, h_rr_b = _forward_encoded(
-                    model, rr_enc_cpu, device, batch_size=1024, need_h_indices=rr_base_indices
-                )
-                assert h_rr_b is not None
-                h_rr_t = torch.from_numpy(h_rr_b).to(device=device, dtype=torch.float32)
+            if q_rr_stack is not None and q_rr_sum is not None and mf_rr_t is not None and rr_spans:
+                q_rr = q_rr_ens[mi]
+                q_rr_other = (q_rr_sum - q_rr) / float(n_ens - 1) if use_double_q else q_rr
+                h_rr_t = torch.from_numpy(h_rr_ens[mi]).to(device=device, dtype=torch.float32)
                 z_rr = model.meta_mlp[:-1](torch.cat([h_rr_t, mf_rr_t], dim=-1))
                 X_rr = torch.cat([z_rr, torch.ones((z_rr.shape[0], 1), device=device)], dim=-1)
                 pred_rr = (X_rr @ w_final).detach().cpu().numpy()
-                real_y = np.array(
-                    [
-                        float(np.max(q_rr[n0 : n0 + nlen])) - float(q_rr[b + 1])
-                        for b, _c0, _clen, n0, nlen in rr_spans
-                    ],
-                    dtype=np.float32,
-                )
+                real_vals = []
+                for b, _c0, _clen, n0, nlen in rr_spans:
+                    j_star = int(np.argmax(q_rr[n0 : n0 + nlen]))
+                    real_vals.append(float(q_rr_other[n0 + j_star]) - float(q_rr_other[b + 1]))
+                real_y = np.array(real_vals, dtype=np.float32)
                 corr_real = (
                     float(np.corrcoef(pred_rr, real_y)[0, 1])
                     if pred_rr.std() > 1e-7 and real_y.std() > 1e-7
@@ -472,7 +508,7 @@ def _fit_local_bellman(args: argparse.Namespace) -> None:
                 guard_note = " [ZEROED: guard]"
 
             print(
-                f"[fit_lb m={mi + 1}/{len(sds)}] lam={best_lam:.2g} val_mse={best_mse:.6f} "
+                f"[fit_lb m={mi + 1}/{len(sds)}] dq={int(use_double_q)} lam={best_lam:.2g} val_mse={best_mse:.6f} "
                 f"corr_mc={corr_mc:+.4f} pred_mean={float(pred_all_np.mean()):+.4f}"
                 f"{real_note}{guard_note}",
                 flush=True,
@@ -493,19 +529,35 @@ def _fit_local_bellman(args: argparse.Namespace) -> None:
         pm = np.mean(np.stack(ens_preds_all, axis=0), axis=0)
         ps = np.std(np.stack(ens_preds_all, axis=0), axis=0)
         cm = np.mean(np.stack(ens_cur_adv_all, axis=0), axis=0)
-        rr_win = (pm - rec_pess * ps) > cm
         mts_arr = np.array(fit_mts)
         rus_arr = np.array(fit_rus)
-        by_t = {int(t): f"{100.0 * rr_win[mts_arr == t].mean():.1f}%" for t in sorted(set(fit_mts))}
-        by_u = {
-            int(u): f"{100.0 * rr_win[rus_arr == u].mean():.1f}%"
-            for u in sorted(set(fit_rus))
-            if u <= 3 and int((rus_arr == u).sum()) >= 10
-        }
+        ws_arr = np.array(fit_waves)
+        for pb in (0.0, 0.5, 1.0, 1.5, 2.0):
+            rr_win = (pm - pb * ps) > cm
+            by_t = {int(t): f"{100.0 * rr_win[mts_arr == t].mean():.1f}%" for t in sorted(set(fit_mts))}
+            by_u = {
+                int(u): f"{100.0 * rr_win[rus_arr == u].mean():.1f}%"
+                for u in sorted(set(fit_rus))
+                if u <= 3 and int((rus_arr == u).sum()) >= 10
+            }
+            by_wb = {
+                lbl: f"{100.0 * rr_win[msk].mean():.1f}%"
+                for lbl, msk in (
+                    ("W1-5", ws_arr <= 5),
+                    ("W6-10", (ws_arr >= 6) & (ws_arr <= 10)),
+                    ("W11-15", (ws_arr >= 11) & (ws_arr <= 15)),
+                    ("W16+", ws_arr >= 16),
+                )
+                if int(msk.sum()) >= 10
+            }
+            mark = " <--rec" if abs(pb - rec_pess) < 1e-6 else ""
+            print(
+                f"[fit_lb] ALL_PANELS pess={pb:.2f}: rr_#1={100.0 * rr_win.mean():.1f}% "
+                f"by_t={by_t} by_ru={by_u} by_w={by_wb}{mark}",
+                flush=True,
+            )
         print(
-            f"[fit_lb] ALL_PANELS rr_#1={100.0 * rr_win.mean():.1f}% (pess={rec_pess:.2f}, "
-            f"pred={pm.mean():+.4f}, std={ps.mean():.4f}, cur_adv={cm.mean():+.4f}) "
-            f"by_max_tier={by_t} by_ru={by_u}",
+            f"[fit_lb] summary: double_q={use_double_q} pred={pm.mean():+.4f} std={ps.mean():.4f} cur_adv={cm.mean():+.4f}",
             flush=True,
         )
 
@@ -515,6 +567,7 @@ def _fit_local_bellman(args: argparse.Namespace) -> None:
     payload["upgrade_reroll_mode"] = "adv_paid"
     payload["dr_fit_info"] = {
         "method": "local_bellman",
+        "double_q": bool(use_double_q),
         "recommended_pess_beta": rec_pess,
         "fitted_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "max_recent_runs": int(args.max_recent_runs),
@@ -791,7 +844,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-real-rr-eval", type=int, default=1200)
     p.add_argument("--mc-panels", type=int, default=8)
     p.add_argument("--lb-lam-grid", default="0.1,0.3,1,3,10,30,100,300,1000,3000")
-    p.add_argument("--recommended-pess-beta", type=float, default=0.0)
+    p.add_argument("--recommended-pess-beta", type=float, default=1.0)
+    p.add_argument("--no-double-q", dest="double_q", action="store_false")
+    p.set_defaults(double_q=True)
     p.add_argument("--pk-scope", choices=["all_act0", "upgrade_only", "upgrade_nonzero_tier"], default="all_act0")
     p.add_argument("--target-danger", type=int, default=6)
     p.add_argument("--gamma", type=float, default=WAVE_REWARD_GAMMA)
