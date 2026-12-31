@@ -239,8 +239,16 @@ class PureRLPolicy:
         if self.temperature <= 1e-9:
             return greedy, False
         max_score = max(clean)
+        min_score = min(clean)
+        spread = max_score - min_score
+        if spread <= 1e-9:
+            choice = self.rng.randrange(n)
+            return choice, choice != greedy
+        # Scale-normalized (relative) temperature so upgrade/crate/shop/hextech
+        # share one consistent exploration profile despite a >100x Q-gap span.
+        temp_eff = max(1e-9, self.temperature * spread)
         weights = [
-            math.exp(max(-60.0, min(60.0, (score - max_score) / self.temperature)))
+            math.exp(max(-60.0, min(60.0, (score - max_score) / temp_eff)))
             for score in clean
         ]
         total = sum(weights)

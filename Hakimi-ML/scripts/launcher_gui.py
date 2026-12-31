@@ -459,10 +459,10 @@ class DashboardController:
             "--dropout", "0.25", "--weight-decay", "0.02", "--patience", "3",
             "--lr", "2e-4", "--warmstart-lr-scale", str(p.get("warmstart_lr_scale", 0.15)),
             "--batch-size", "1024", "--amp", "bf16",
-            "--ucb-beta", "0.20", "--policy-device", str(p.get("policy_device", "cuda")), "--gpu-resident",
+            "--ucb-beta", "0.02", "--policy-device", str(p.get("policy_device", "cuda")), "--gpu-resident",
             "--train-max-recent-runs", str(p.get("train_max_recent_runs", 2800)),
             "--auto-dr-recent-runs", "1800",
-            "--temp-start", "0.015", "--temp-end", "0.005",
+            "--temp-start", "0.45", "--temp-end", "0.25",
             "--eps-start", "0.03", "--eps-end", "0.01",
             "--watchdog-sec", "75",
         ]
