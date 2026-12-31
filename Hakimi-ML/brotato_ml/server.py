@@ -70,6 +70,7 @@ class HakimiMLServer:
         drain_min_wave: int = 3,
         policy_device: str = "auto",
         ucb_beta: float = 0.0,
+        allow_upgrade_reroll: bool = True,
         on_run_end: Any = None,
         data_dir: str | Path | None = None,
         catalog: HextechCatalog | None = None,
@@ -103,6 +104,7 @@ class HakimiMLServer:
         self.drain_min_wave = max(1, int(drain_min_wave))
         self.policy_device = str(policy_device or "auto")
         self.ucb_beta = float(ucb_beta)
+        self.allow_upgrade_reroll = bool(allow_upgrade_reroll)
         self.on_run_end = on_run_end
         self._waves_seen = 0
         self._runs_completed = 0
@@ -139,6 +141,7 @@ class HakimiMLServer:
                 ucb_beta=0.0 if eval_mode else self.ucb_beta,
                 target_chars=self.target_chars,
                 target_danger=self.target_danger,
+                allow_upgrade_reroll=self.allow_upgrade_reroll,
             )
         elif self.mode == "pasha":
             from .policies.pasha_policy import PurePashaPolicy
@@ -311,6 +314,7 @@ class HakimiMLServer:
                 ucb_beta=ucb,
                 target_chars=self.target_chars,
                 target_danger=self.target_danger,
+                allow_upgrade_reroll=self.allow_upgrade_reroll,
             )
             self.policy = new_policy
             info = dict(getattr(new_policy, "checkpoint_info", {"checkpoint": str(checkpoint_path)}))

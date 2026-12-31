@@ -67,7 +67,7 @@ class PureRLPolicy:
         target_chars: Sequence[str] | None = None,
         target_danger: int = 6,
         allow_upgrade_reroll: bool = True,
-        upgrade_reroll_pess_beta: float = 1.5,
+        upgrade_reroll_pess_beta: float | None = None,
     ) -> None:
         self.catalog = catalog if catalog is not None else load_catalog()
         self.checkpoint_path = str(checkpoint_path)
@@ -89,7 +89,12 @@ class PureRLPolicy:
         )
         self.target_danger = int(target_danger)
         self.allow_upgrade_reroll = bool(allow_upgrade_reroll)
-        self.upgrade_reroll_pess_beta = max(0.0, _finite(upgrade_reroll_pess_beta, 1.5))
+        self._explicit_upgrade_reroll_pess_beta = upgrade_reroll_pess_beta is not None
+        self.upgrade_reroll_pess_beta = (
+            max(0.0, _finite(upgrade_reroll_pess_beta, 1.5))
+            if upgrade_reroll_pess_beta is not None
+            else 1.5
+        )
         self.rng = random.Random()
         self._model_lock = threading.RLock()
 
@@ -98,6 +103,8 @@ class PureRLPolicy:
         self.model: BuildRLNet = models[0]
         self.ensemble_size: int = len(models)
         self.checkpoint_info: dict[str, Any] = info
+        if not self._explicit_upgrade_reroll_pess_beta:
+            self.upgrade_reroll_pess_beta = self._default_pess_beta_for_info(info)
 
         self._char_cycle = 0
         self._char_lock = threading.Lock()
@@ -162,16 +169,30 @@ class PureRLPolicy:
             net.eval()
             loaded.append(net)
 
+        dr_fit_info = checkpoint.get("dr_fit_info")
+        if not isinstance(dr_fit_info, Mapping):
+            dr_fit_info = {}
         info = {
             "ensemble_size": len(loaded),
             "d_model": int(loaded[0].d_model),
             "n_layers": int(kwargs.get("n_layers", 1)),
             "meta_feat_dim": int(loaded[0].meta_feat_dim),
             "upgrade_reroll_mode": str(checkpoint.get("upgrade_reroll_mode", "abs_q")),
+            "dr_method": str(dr_fit_info.get("method", "dr")),
+            "dr_recommended_pess_beta": dr_fit_info.get("recommended_pess_beta"),
             "val_loss": _finite(checkpoint.get("val_loss", 0.0), 0.0),
             "checkpoint": path_str,
         }
         return loaded, info
+
+    @staticmethod
+    def _default_pess_beta_for_info(info: Mapping[str, Any]) -> float:
+        rec = info.get("dr_recommended_pess_beta")
+        if rec is not None:
+            return max(0.0, _finite(rec, 0.0))
+        if str(info.get("dr_method", "")) == "local_bellman":
+            return 0.0
+        return 1.5
 
     def reload_checkpoint(
         self,
@@ -189,6 +210,8 @@ class PureRLPolicy:
             self.ensemble_size = len(new_models)
             self.checkpoint_path = str(checkpoint_path)
             self.checkpoint_info = dict(info)
+            if not self._explicit_upgrade_reroll_pess_beta:
+                self.upgrade_reroll_pess_beta = self._default_pess_beta_for_info(info)
             if temperature is not None:
                 self.temperature = max(0.0, _finite(temperature, self.temperature))
             if epsilon is not None:

@@ -329,6 +329,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--n-heads", dest="n_heads", type=int, default=4)
     parser.add_argument("--ensemble-size", dest="ensemble_size", type=int, default=1)
     parser.add_argument("--ucb-beta", dest="ucb_beta", type=float, default=0.0)
+    parser.add_argument(
+        "--disable-upgrade-reroll",
+        dest="disable_upgrade_reroll",
+        action="store_true",
+        help="Suppress upgrade-panel rerolls (empirical 56.3%% vs 36.6-43.5%% win rate on current Q)",
+    )
     parser.add_argument("--policy-device", dest="policy_device", default="auto")
     parser.add_argument(
         "--gpu-resident",
@@ -492,6 +498,8 @@ def _dr_argv(
     out_dir: Path,
 ) -> list[str]:
     return [
+        "--mode",
+        "local_bellman",
         "--base-checkpoint",
         str(ckpt_path),
         "--out-checkpoint",
@@ -519,8 +527,6 @@ def _maybe_run_dr_calibration_sync(
 ) -> None:
     dr_runs = int(getattr(args, "auto_dr_recent_runs", 1800))
     if dr_runs <= 0 or (not ckpt_path.exists()):
-        return
-    if not (out_dir / "rl_cache" / "manifest.json").exists():
         return
     try:
         from scripts import fit_upgrade_reroll_dr
@@ -838,6 +844,7 @@ async def _run_async_pipeline(
         drain_min_wave=3,
         policy_device=policy_device,
         ucb_beta=init_ucb,
+        allow_upgrade_reroll=not bool(getattr(args, "disable_upgrade_reroll", False)),
         on_run_end=_on_run_end,
         data_dir=replay_dir,
     )
@@ -970,11 +977,7 @@ async def _run_async_pipeline(
         history.append(rec)
         _atomic_write_json(history_path, history)
         dr_runs = int(getattr(args, "auto_dr_recent_runs", 1800))
-        if (
-            dr_runs > 0
-            and reload_target.exists()
-            and (out_dir / "rl_cache" / "manifest.json").exists()
-        ):
+        if (not bool(getattr(args, "disable_upgrade_reroll", False))) and dr_runs > 0 and reload_target.exists():
             dr_rc, dr_dt = await _run_dr_calibration_subprocess(
                 _dr_argv(args, reload_target, replay_dir, out_dir),
                 f"dr r={round_idx}",

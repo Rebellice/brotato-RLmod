@@ -345,6 +345,7 @@ def compute_iql_loss(
     gamma: float = 0.96,
     return_scale: float = 40.0,
     return_tensor_metrics: bool = False,
+    train_upgrade_reroll_head: bool = False,
 ) -> tuple[torch.Tensor, dict[str, Any]]:
     """Compute IQL + AWAC-weighted ranking loss for one RL batch."""
     zero = model.v_head.weight.sum() * 0.0
@@ -435,21 +436,20 @@ def compute_iql_loss(
         per_el = F.smooth_l1_loss(selected, tgt, reduction="none")
         return (per_el * m).sum() / m.sum().clamp_min(min_denom)
 
-    # Train upgrade_reroll (action_type == 3) as a zero-centered residual advantage
-    # over the paid afterstate Q(s_{gold - reroll_price}) so inference computes:
-    #   score(reroll) = Q_sym(s_{gold - price}) + A_up_rr(s, meta_feats)
-    # Use the ONLINE model's detached Q_sym(paid) (not the lagged EMA target_model)
-    # so A_up_rr stays strictly aligned with inference and does not absorb EMA lag.
-    q_paid_online = (0.5 * (out_a["q1"] + out_a["q2"])).detach()
-    up_rr_adv_target = q_target - q_paid_online
-
-    # Keep small-sample damping on sparse upgrade_reroll (action_type == 3).
-    # Divide by 3.0 to preserve the original meta_loss scale relative to v/q/rank.
-    meta_loss = (
-        _head_smooth_l1(1, 1.0)
-        + _head_smooth_l1(2, 1.0)
-        + _head_smooth_l1(3, 16.0, target_override=up_rr_adv_target)
-    ) / 3.0
+    # Train upgrade_reroll (action_type == 3) ONLY when explicitly requested.
+    # By default it is calibrated post-round via scripts/fit_upgrade_reroll_dr.py
+    # in zero-bias empirical-pool local_bellman mode so high-variance full-episode
+    # MC targets cannot inject survivor bias back into meta_mlp[-1] row 2.
+    if train_upgrade_reroll_head:
+        q_paid_online = (0.5 * (out_a["q1"] + out_a["q2"])).detach()
+        up_rr_adv_target = q_target - q_paid_online
+        meta_loss = (
+            _head_smooth_l1(1, 1.0)
+            + _head_smooth_l1(2, 1.0)
+            + _head_smooth_l1(3, 16.0, target_override=up_rr_adv_target)
+        ) / 3.0
+    else:
+        meta_loss = (_head_smooth_l1(1, 1.0) + _head_smooth_l1(2, 1.0)) / 2.0
 
     hex_mask = action_type == 4
     adv_target = q_target - out_s["v"].detach()

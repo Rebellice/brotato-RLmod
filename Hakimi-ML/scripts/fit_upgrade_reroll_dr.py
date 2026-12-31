@@ -1,31 +1,29 @@
-"""Fit a control-variate debiased ``adv_paid`` upgrade-reroll head onto a trained ensemble.
+"""Calibrate the ``adv_paid`` upgrade-reroll head (``meta_mlp[-1]`` row 2).
 
-Preserves 100% of the backbone / Twin-Q / Value / shop / hextech / lock weights and solves
-a closed-form cross-validated Ridge regression for ``meta_mlp[-1]`` row 2 against:
-
-    target_dr = (q_target - Q_sym(s_{gold - reroll_price})) - b_up(wave)
-
-where ``b_up(wave)`` is the Empirical-Bayes-shrunk residual bias of ``upgrade_pick``
-transitions from the same policy window. This removes historical/policy-version Q bias
-without hard-coded ``if/else`` rules or disabling ``upgrade_reroll``.
-
-Usage::
-
-    python scripts/fit_upgrade_reroll_dr.py \
-        --base-checkpoint checkpoints_rl/backups/20261229_pre_adv_paid/rl_agent_best.pt \
-        --out-checkpoint checkpoints_rl/rl_agent_best.pt \
-        --max-recent-runs 1800
+Supports two modes:
+- ``local_bellman`` (default, recommended): zero-survivor-bias, zero-MC-variance
+  empirical-pool local Bellman target:
+      y_local(s_paid) = E_{O' ~ real_pool(wave, luck)}[ max_j Q_sym(s_paid + o'_j) - Q_sym(s_paid) ]
+  Validated out-of-sample on real consecutive (reroll -> next_panel) transitions.
+  Encodes states ONCE across all ensemble members for fast post-round calibration.
+- ``dr`` (legacy): control-variate debiased full-episode residual ridge fit.
 """
 
 from __future__ import annotations
 
 import argparse
+import copy
+import json
 import os
+import random
 import sys
 import time
 import zlib
+from collections import defaultdict
 from pathlib import Path
+from typing import Any
 
+import numpy as np
 import torch
 import torch.nn.functional as F
 
@@ -34,12 +32,519 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from brotato_ml.catalog import load_catalog
-from brotato_ml.features import LOW_HP_WAVE_THRESHOLD
+from brotato_ml.dataset import apply_effects_to_state
+from brotato_ml.features import LOW_HP_WAVE_THRESHOLD, encode_build_state, stack_encoded
 from brotato_ml.models.rl_agent_net import BuildRLNet
 from brotato_ml.rewards import RETURN_SCALE, WAVE_REWARD_GAMMA
 from brotato_ml.rl_cache import concat_store_dicts, load_or_update_cached_store
-from brotato_ml.rl_dataset import load_rl_transitions
+from brotato_ml.rl_dataset import extract_meta_feats, load_rl_transitions
 from scripts.train_rl import CompactRLTensorStore, IndexedBatchView
+
+
+def _resolve_repo_path(p: str) -> Path:
+    pp = Path(p)
+    return pp if (pp.is_absolute() or pp.exists()) else (ROOT / pp)
+
+
+def _luck_bin(stats: dict[str, Any]) -> int:
+    try:
+        lk = float(stats.get("stat_luck", 0.0) or 0.0)
+    except (TypeError, ValueError):
+        lk = 0.0
+    if lk < 0:
+        return 0
+    if lk < 10:
+        return 1
+    if lk < 25:
+        return 2
+    if lk < 50:
+        return 3
+    return 4
+
+
+def _paid_state(bs: dict[str, Any], price: float) -> dict[str, Any]:
+    ps = copy.deepcopy(bs)
+    raw_g = bs.get("gold", 0.0)
+    try:
+        g = float(raw_g or 0.0)
+    except (TypeError, ValueError):
+        g = 0.0
+    ng = max(0.0, g - max(0.0, float(price)))
+    if isinstance(raw_g, int) and not isinstance(raw_g, bool) and ng.is_integer():
+        ps["gold"] = int(ng)
+    else:
+        ps["gold"] = float(ng)
+    return ps
+
+
+def _encode_states_cpu(
+    states: list[dict[str, Any]], catalog: Any
+) -> dict[str, torch.Tensor]:
+    encs = [encode_build_state(s, catalog) for s in states]
+    stacked = stack_encoded(encs)
+    out: dict[str, torch.Tensor] = {}
+    for k, v in stacked.items():
+        arr = np.asarray(v)
+        if k in ("char_idx", "hextech_ids"):
+            out[k] = torch.from_numpy(arr).to(dtype=torch.long)
+        else:
+            out[k] = torch.from_numpy(arr).to(dtype=torch.float32)
+    return out
+
+
+def _forward_encoded(
+    model: BuildRLNet,
+    encoded_cpu: dict[str, torch.Tensor],
+    device: torch.device,
+    *,
+    batch_size: int = 1024,
+    need_h_indices: list[int] | None = None,
+) -> tuple[np.ndarray, np.ndarray | None]:
+    first_key = next(iter(encoded_cpu))
+    n = int(encoded_cpu[first_key].shape[0])
+    qs: list[np.ndarray] = []
+    hs: list[np.ndarray] | None = [] if need_h_indices is not None else None
+    need_set = None
+    if need_h_indices is not None:
+        # Collect in exact requested order via a fast scatter map.
+        h_buf: dict[int, np.ndarray] = {}
+        need_set = set(need_h_indices)
+    with torch.no_grad():
+        for start in range(0, n, batch_size):
+            end = min(n, start + batch_size)
+            chunk = {k: v[start:end].to(device=device, non_blocking=True) for k, v in encoded_cpu.items()}
+            out = model(chunk)
+            q = (0.5 * (out["q1"].float() + out["q2"].float())).detach().cpu().numpy().reshape(-1)
+            qs.append(q)
+            if need_set is not None:
+                h_np = None
+                for gi in range(start, end):
+                    if gi in need_set:
+                        if h_np is None:
+                            h_np = out["state_h"].float().detach().cpu().numpy()
+                        h_buf[gi] = h_np[gi - start]
+    q_all = np.concatenate(qs, axis=0) if qs else np.zeros((0,), dtype=np.float32)
+    if need_h_indices is not None:
+        h_arr = np.stack([h_buf[i] for i in need_h_indices], axis=0)
+        return q_all, h_arr
+    return q_all, None
+
+
+def _collect_upgrade_pool_and_samples(
+    episodes_dirs: list[Path],
+    *,
+    target_danger: int,
+    max_recent_runs: int,
+    max_fit_samples: int,
+    max_real_rr_eval: int,
+    seed: int,
+) -> tuple[
+    dict[tuple[int, int], list[tuple[str, list[dict[str, Any]]]]],
+    dict[int, list[tuple[str, list[dict[str, Any]]]]],
+    list[tuple[str, dict[str, Any], dict[str, Any], list[dict[str, Any]]]],
+    list[tuple[str, dict[str, Any], dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]],
+    int,
+]:
+    rng = random.Random(int(seed))
+    paths: list[Path] = []
+    for d in episodes_dirs:
+        if d.is_file() and d.suffix == ".jsonl":
+            paths.append(d)
+        elif d.exists():
+            paths.extend(d.rglob("*.jsonl"))
+    paths = sorted(set(paths), key=lambda p: p.stat().st_mtime, reverse=True)
+
+    panel_pool_wl: dict[tuple[int, int], list[tuple[str, list[dict[str, Any]]]]] = defaultdict(list)
+    panel_pool_w: dict[int, list[tuple[str, list[dict[str, Any]]]]] = defaultdict(list)
+    all_fit_candidates: list[tuple[str, dict[str, Any], dict[str, Any], list[dict[str, Any]]]] = []
+    real_rr_pairs: list[tuple[str, dict[str, Any], dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]] = []
+
+    used_runs = 0
+    for f in paths:
+        if used_runs >= int(max_recent_runs):
+            break
+        try:
+            lines = [json.loads(l) for l in f.read_text(encoding="utf-8").splitlines() if l.strip()]
+        except Exception:
+            continue
+        ended = False
+        danger = None
+        rid = f.stem
+        up_seq: list[dict[str, Any]] = []
+        for ev in lines:
+            t = ev.get("event") or ev.get("type")
+            if t == "run_start":
+                danger = ev.get("danger", danger)
+                rid = str(ev.get("run_id") or rid)
+            elif t == "run_end":
+                ended = True
+                danger = ev.get("danger", danger)
+            elif t == "decide_upgrade":
+                up_seq.append(ev)
+        if (not ended) or (danger is not None and int(danger) != int(target_danger)) or (not up_seq):
+            continue
+        used_runs += 1
+        prev_rr = None
+        for ev in up_seq:
+            req = ev.get("request") or ev
+            dec = ev.get("response") or ev
+            bs = req.get("build_state") or ev.get("build_state") or {}
+            offers = [
+                o for o in (req.get("offers") or [])
+                if isinstance(o, dict) and o.get("can_pick", True)
+            ]
+            if not offers:
+                prev_rr = None
+                continue
+            w = int(bs.get("wave", 1) or 1)
+            lb = _luck_bin(bs.get("stats") or {})
+            slim_offers = [
+                {"effects": o.get("effects") or [], "tier": int(o.get("tier", 0) or 0)}
+                for o in offers
+            ]
+            panel_pool_wl[(w, lb)].append((rid, slim_offers))
+            panel_pool_w[w].append((rid, slim_offers))
+
+            if prev_rr is not None and prev_rr[0] == w:
+                real_rr_pairs.append((rid, prev_rr[1], prev_rr[2], prev_rr[3], slim_offers))
+
+            act = str(dec.get("action") or "").strip().lower()
+            rp = float(req.get("reroll_price", 0.0) or 0.0)
+            g = float(bs.get("gold", 0.0) or 0.0)
+            can_rr = bool(req.get("can_reroll", False)) and g >= rp and rp >= 0.0
+            if can_rr:
+                all_fit_candidates.append((rid, bs, req, slim_offers))
+                if act == "reroll":
+                    prev_rr = (w, bs, req, slim_offers)
+                else:
+                    prev_rr = None
+            else:
+                prev_rr = None
+
+    rng.shuffle(all_fit_candidates)
+    fit_samples = all_fit_candidates[: int(max_fit_samples)]
+    rng.shuffle(real_rr_pairs)
+    real_rr_eval = real_rr_pairs[: int(max_real_rr_eval)]
+    return panel_pool_wl, panel_pool_w, fit_samples, real_rr_eval, used_runs
+
+
+def _sample_panels(
+    pool_wl: dict[tuple[int, int], list[tuple[str, list[dict[str, Any]]]]],
+    pool_w: dict[int, list[tuple[str, list[dict[str, Any]]]]],
+    w: int,
+    lb: int,
+    exclude_rid: str,
+    m: int,
+    rng: random.Random,
+) -> list[list[dict[str, Any]]]:
+    cand = pool_wl.get((w, lb)) or []
+    if len(cand) < 30:
+        cand = pool_w.get(w) or []
+    if not cand:
+        for dw in (1, -1, 2, -2, 3, -3):
+            if pool_w.get(w + dw):
+                cand = pool_w[w + dw]
+                break
+    out: list[list[dict[str, Any]]] = []
+    tries = 0
+    while len(out) < m and tries < m * 6 and cand:
+        tries += 1
+        rid, offers = cand[rng.randrange(len(cand))]
+        if rid == exclude_rid and len(cand) > 4:
+            continue
+        out.append(offers)
+    return out
+
+
+def _fit_local_bellman(args: argparse.Namespace) -> None:
+    t0 = time.perf_counter()
+    device = torch.device(
+        "cuda"
+        if (args.device == "auto" and torch.cuda.is_available())
+        else (args.device if args.device != "auto" else "cpu")
+    )
+    catalog = load_catalog()
+    episodes_dirs = [_resolve_repo_path(d) for d in args.episodes_dirs]
+    if args.extra_dirs:
+        episodes_dirs.extend(_resolve_repo_path(d) for d in args.extra_dirs)
+
+    pool_wl, pool_w, fit_samples, real_rr_eval, used_runs = _collect_upgrade_pool_and_samples(
+        episodes_dirs,
+        target_danger=int(args.target_danger),
+        max_recent_runs=int(args.max_recent_runs),
+        max_fit_samples=int(args.max_fit_samples),
+        max_real_rr_eval=int(args.max_real_rr_eval),
+        seed=int(args.seed),
+    )
+    total_panels = sum(len(v) for v in pool_w.values())
+    print(
+        f"[fit_lb] runs={used_runs} pool_panels={total_panels} "
+        f"fit_samples={len(fit_samples)} real_rr_eval={len(real_rr_eval)} device={device}",
+        flush=True,
+    )
+    if len(fit_samples) < 64:
+        raise ValueError(f"Insufficient decide_upgrade samples for local_bellman: {len(fit_samples)}")
+
+    rng = random.Random(int(args.seed) + 7)
+    mc_panels = max(2, int(args.mc_panels))
+    all_fit_states: list[dict[str, Any]] = []
+    states_meta: list[tuple[int, int, int, list[tuple[int, int]]]] = []
+    meta_feats_list: list[np.ndarray] = []
+    base_indices: list[int] = []
+    rids: list[str] = []
+    fit_rus: list[int] = []
+    fit_mts: list[int] = []
+    for rid, bs, req, cur_offers in fit_samples:
+        rp = float(req.get("reroll_price", 0.0) or 0.0)
+        w = int(bs.get("wave", 1) or 1)
+        lb = _luck_bin(bs.get("stats") or {})
+        paid = _paid_state(bs, rp)
+        sampled = _sample_panels(pool_wl, pool_w, w, lb, rid, mc_panels, rng)
+        if not sampled:
+            continue
+        base_idx = len(all_fit_states)
+        all_fit_states.append(bs)
+        all_fit_states.append(paid)
+        cur_start = len(all_fit_states)
+        for o in cur_offers:
+            all_fit_states.append(apply_effects_to_state(bs, o["effects"]))
+        mc_spans: list[tuple[int, int]] = []
+        for offers in sampled:
+            s0 = len(all_fit_states)
+            for o in offers:
+                all_fit_states.append(apply_effects_to_state(paid, o["effects"]))
+            mc_spans.append((s0, len(offers)))
+        states_meta.append((base_idx, cur_start, len(cur_offers), mc_spans))
+        base_indices.append(base_idx)
+        meta_feats_list.append(extract_meta_feats(req, bs))
+        rids.append(rid)
+        fit_rus.append(int(req.get("rerolls_used", 0) or 0))
+        fit_mts.append(max(o["tier"] for o in cur_offers))
+
+    rr_states: list[dict[str, Any]] = []
+    rr_spans: list[tuple[int, int, int, int, int]] = []
+    rr_base_indices: list[int] = []
+    rr_mfs: list[np.ndarray] = []
+    for _rid, bs, req, cur_offers, next_offers in real_rr_eval:
+        rp = float(req.get("reroll_price", 0.0) or 0.0)
+        paid = _paid_state(bs, rp)
+        b = len(rr_states)
+        rr_states.append(bs)
+        rr_states.append(paid)
+        c0 = len(rr_states)
+        for o in cur_offers:
+            rr_states.append(apply_effects_to_state(bs, o["effects"]))
+        n0 = len(rr_states)
+        for o in next_offers:
+            rr_states.append(apply_effects_to_state(paid, o["effects"]))
+        rr_spans.append((b, c0, len(cur_offers), n0, len(next_offers)))
+        rr_base_indices.append(b)
+        rr_mfs.append(extract_meta_feats(req, bs))
+
+    # Encode ONCE on CPU and reuse across all ensemble members.
+    fit_enc_cpu = _encode_states_cpu(all_fit_states, catalog)
+    rr_enc_cpu = _encode_states_cpu(rr_states, catalog) if rr_states else None
+    del all_fit_states, rr_states
+    print(
+        f"[fit_lb] encoded fit_n={len(states_meta)} (mc={mc_panels}) real_rr_n={len(rr_spans)} "
+        f"in {time.perf_counter() - t0:.1f}s",
+        flush=True,
+    )
+
+    ckpt = torch.load(str(args.base_checkpoint), map_location="cpu", weights_only=False)
+    model_kwargs = dict(ckpt["model_kwargs"])
+    if "ensemble_state_dicts" in ckpt and ckpt["ensemble_state_dicts"]:
+        sds = list(ckpt["ensemble_state_dicts"])
+        is_ens = True
+    else:
+        sds = [ckpt["model_state_dict"]]
+        is_ens = False
+
+    lam_grid = [float(x) for x in str(args.lb_lam_grid).split(",") if x.strip()]
+    mf_fit_t = torch.from_numpy(np.stack(meta_feats_list, axis=0)).to(device=device, dtype=torch.float32)
+    mf_rr_t = (
+        torch.from_numpy(np.stack(rr_mfs, axis=0)).to(device=device, dtype=torch.float32)
+        if rr_mfs
+        else None
+    )
+    hashes = [
+        (zlib.crc32(f"{int(args.seed)}:{rid}".encode("utf-8")) & 0xFFFFFFFF) % 100
+        for rid in rids
+    ]
+
+    new_sds: list[dict[str, torch.Tensor]] = []
+    fit_corrs: list[float] = []
+    chosen_lams: list[float] = []
+    rr_corrs: list[float] = []
+    rr_biases: list[float] = []
+    ens_preds_all: list[np.ndarray] = []
+    ens_cur_adv_all: list[np.ndarray] = []
+
+    for mi, sd in enumerate(sds):
+        model = BuildRLNet(**model_kwargs).to(device)
+        model.load_state_dict(sd)
+        model.eval()
+        q_fit, h_fit_b = _forward_encoded(
+            model, fit_enc_cpu, device, batch_size=1024, need_h_indices=base_indices
+        )
+        assert h_fit_b is not None
+
+        y_mc = np.empty((len(states_meta),), dtype=np.float32)
+        cur_adv_all = np.empty((len(states_meta),), dtype=np.float32)
+        for i, (base_idx, cur_start, cur_len, mc_spans) in enumerate(states_meta):
+            q_paid = float(q_fit[base_idx + 1])
+            cur_adv_all[i] = float(np.max(q_fit[cur_start : cur_start + cur_len])) - q_paid
+            p_maxes = [float(np.max(q_fit[s0 : s0 + ln])) for s0, ln in mc_spans]
+            y_mc[i] = float(np.mean(p_maxes)) - q_paid
+
+        y_mc_t = torch.from_numpy(y_mc).to(device=device, dtype=torch.float32)
+        h_t = torch.from_numpy(h_fit_b).to(device=device, dtype=torch.float32)
+
+        with torch.no_grad():
+            z_all = model.meta_mlp[:-1](torch.cat([h_t, mf_fit_t], dim=-1))
+            va_m = torch.tensor(
+                [(h + mi * 17) % 100 < 20 for h in hashes], device=device, dtype=torch.bool
+            )
+            if int(va_m.sum().item()) < 8 or int((~va_m).sum().item()) < 8:
+                g = torch.Generator(device=device).manual_seed(int(args.seed) + mi)
+                perm = torch.randperm(z_all.shape[0], generator=g, device=device)
+                n_va = max(1, int(z_all.shape[0] * 0.20))
+                va_i, tr_i = perm[:n_va], perm[n_va:]
+            else:
+                va_i = torch.nonzero(va_m, as_tuple=False).squeeze(1)
+                tr_i = torch.nonzero(~va_m, as_tuple=False).squeeze(1)
+            X_tr = torch.cat([z_all[tr_i], torch.ones((tr_i.numel(), 1), device=device)], dim=-1)
+            X_va = torch.cat([z_all[va_i], torch.ones((va_i.numel(), 1), device=device)], dim=-1)
+            XtX = X_tr.T @ X_tr
+            Xty = X_tr.T @ y_mc_t[tr_i]
+            eye = torch.eye(XtX.shape[0], device=device)
+            eye[-1, -1] = 0.0
+            best_lam, best_mse, best_w = lam_grid[0], float("inf"), None
+            for lam in lam_grid:
+                w_sol = torch.linalg.solve(XtX + lam * eye, Xty)
+                mse = float(F.mse_loss(X_va @ w_sol, y_mc_t[va_i]).item())
+                if mse < best_mse:
+                    best_mse, best_lam, best_w = mse, lam, w_sol
+            pred_va = X_va @ best_w
+            corr_mc = (
+                float(torch.corrcoef(torch.stack([pred_va, y_mc_t[va_i]]))[0, 1].item())
+                if pred_va.std() > 1e-7
+                else 0.0
+            )
+            X_all = torch.cat([z_all, torch.ones((z_all.shape[0], 1), device=device)], dim=-1)
+            w_final = torch.linalg.solve(X_all.T @ X_all + best_lam * eye, X_all.T @ y_mc_t)
+            pred_all_np = (X_all @ w_final).detach().cpu().numpy()
+
+            real_note = ""
+            corr_real = 0.0
+            bias_real = 0.0
+            if rr_enc_cpu is not None and mf_rr_t is not None and rr_spans:
+                q_rr, h_rr_b = _forward_encoded(
+                    model, rr_enc_cpu, device, batch_size=1024, need_h_indices=rr_base_indices
+                )
+                assert h_rr_b is not None
+                h_rr_t = torch.from_numpy(h_rr_b).to(device=device, dtype=torch.float32)
+                z_rr = model.meta_mlp[:-1](torch.cat([h_rr_t, mf_rr_t], dim=-1))
+                X_rr = torch.cat([z_rr, torch.ones((z_rr.shape[0], 1), device=device)], dim=-1)
+                pred_rr = (X_rr @ w_final).detach().cpu().numpy()
+                real_y = np.array(
+                    [
+                        float(np.max(q_rr[n0 : n0 + nlen])) - float(q_rr[b + 1])
+                        for b, _c0, _clen, n0, nlen in rr_spans
+                    ],
+                    dtype=np.float32,
+                )
+                corr_real = (
+                    float(np.corrcoef(pred_rr, real_y)[0, 1])
+                    if pred_rr.std() > 1e-7 and real_y.std() > 1e-7
+                    else 0.0
+                )
+                bias_real = float(np.mean(pred_rr - real_y))
+                real_note = (
+                    f" real_rr(y={float(real_y.mean()):+.4f}, pred={float(pred_rr.mean()):+.4f}, "
+                    f"bias={bias_real:+.4f}, corr={corr_real:+.4f})"
+                )
+
+            guard_note = ""
+            if (not np.isfinite(corr_mc)) or corr_mc <= 0.0 or abs(bias_real) > 0.05:
+                w_final = torch.zeros_like(w_final)
+                pred_all_np = np.zeros_like(pred_all_np)
+                guard_note = " [ZEROED: guard]"
+
+            print(
+                f"[fit_lb m={mi + 1}/{len(sds)}] lam={best_lam:.2g} val_mse={best_mse:.6f} "
+                f"corr_mc={corr_mc:+.4f} pred_mean={float(pred_all_np.mean()):+.4f}"
+                f"{real_note}{guard_note}",
+                flush=True,
+            )
+            fit_corrs.append(float(corr_mc))
+            chosen_lams.append(float(best_lam))
+            rr_corrs.append(float(corr_real))
+            rr_biases.append(float(bias_real))
+            ens_preds_all.append(pred_all_np)
+            ens_cur_adv_all.append(cur_adv_all)
+            model.meta_mlp[-1].weight.data[2].copy_(w_final[:-1])
+            model.meta_mlp[-1].bias.data[2].copy_(w_final[-1])
+            new_sds.append({k: v.detach().cpu().clone() for k, v in model.state_dict().items()})
+
+    # Summary diagnostic across ALL decide_upgrade panels (not just rerolled subset).
+    rec_pess = float(args.recommended_pess_beta)
+    if ens_preds_all:
+        pm = np.mean(np.stack(ens_preds_all, axis=0), axis=0)
+        ps = np.std(np.stack(ens_preds_all, axis=0), axis=0)
+        cm = np.mean(np.stack(ens_cur_adv_all, axis=0), axis=0)
+        rr_win = (pm - rec_pess * ps) > cm
+        mts_arr = np.array(fit_mts)
+        rus_arr = np.array(fit_rus)
+        by_t = {int(t): f"{100.0 * rr_win[mts_arr == t].mean():.1f}%" for t in sorted(set(fit_mts))}
+        by_u = {
+            int(u): f"{100.0 * rr_win[rus_arr == u].mean():.1f}%"
+            for u in sorted(set(fit_rus))
+            if u <= 3 and int((rus_arr == u).sum()) >= 10
+        }
+        print(
+            f"[fit_lb] ALL_PANELS rr_#1={100.0 * rr_win.mean():.1f}% (pess={rec_pess:.2f}, "
+            f"pred={pm.mean():+.4f}, std={ps.mean():.4f}, cur_adv={cm.mean():+.4f}) "
+            f"by_max_tier={by_t} by_ru={by_u}",
+            flush=True,
+        )
+
+    out_path = Path(args.out_checkpoint)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = dict(ckpt)
+    payload["upgrade_reroll_mode"] = "adv_paid"
+    payload["dr_fit_info"] = {
+        "method": "local_bellman",
+        "recommended_pess_beta": rec_pess,
+        "fitted_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "max_recent_runs": int(args.max_recent_runs),
+        "used_runs": int(used_runs),
+        "pool_panels": int(total_panels),
+        "fit_samples": int(len(states_meta)),
+        "mc_panels": int(mc_panels),
+        "real_rr_eval": int(len(rr_spans)),
+        "chosen_lams": chosen_lams,
+        "val_corrs": fit_corrs,
+        "real_rr_corrs": rr_corrs,
+        "real_rr_biases": rr_biases,
+    }
+    member_vals = ckpt.get("member_val_losses")
+    best_idx = (
+        min(range(len(new_sds)), key=lambda i: float(member_vals[i]))
+        if (isinstance(member_vals, list) and len(member_vals) == len(new_sds))
+        else 0
+    )
+    payload["model_state_dict"] = new_sds[best_idx]
+    if is_ens:
+        payload["ensemble_state_dicts"] = new_sds
+    tmp = out_path.with_name(f".{out_path.name}.{os.getpid()}.tmp")
+    torch.save(payload, str(tmp))
+    os.replace(tmp, out_path)
+    print(
+        f"[fit_lb] saved local_bellman adv_paid checkpoint -> {out_path} "
+        f"(elapsed={time.perf_counter() - t0:.1f}s)",
+        flush=True,
+    )
 
 
 def _extract_upgrade_stats(
@@ -73,16 +578,12 @@ def _extract_upgrade_stats(
     return torch.cat(hs, 0), torch.cat(mfs, 0), torch.cat(res_l, 0), torch.cat(ws_l, 0)
 
 
-def fit_dr_head(args: argparse.Namespace) -> None:
+def _fit_legacy_dr(args: argparse.Namespace) -> None:
     t0 = time.perf_counter()
     device = torch.device(
         "cuda" if (args.device == "auto" and torch.cuda.is_available()) else (args.device if args.device != "auto" else "cpu")
     )
     catalog = load_catalog()
-    def _resolve_repo_path(p: str) -> Path:
-        pp = Path(p)
-        return pp if (pp.is_absolute() or pp.exists()) else (ROOT / pp)
-
     cache_dir = _resolve_repo_path(args.cache_dir)
     episodes_dirs = [_resolve_repo_path(d) for d in args.episodes_dirs]
     real_data, n_real, real_rids, stats, _, _ = load_or_update_cached_store(
@@ -125,9 +626,6 @@ def fit_dr_head(args: argparse.Namespace) -> None:
     mf_all = data["meta_feats"].float()
     rr_idx = torch.nonzero(act_all == 3, as_tuple=False).squeeze(1)
     if args.pk_scope == "upgrade_only":
-        # Upgrade-panel picks always populate meta_feats[:, 7] (max_tier) OR can include tier-0-only
-        # offers whose wave matches an upgrade decision. Prefer upgrade_nonzero_tier when rich,
-        # falling back to all_act0 only if too sparse.
         pk_cand = torch.nonzero((act_all == 0) & (mf_all[:, 7] > 0), as_tuple=False).squeeze(1)
         if pk_cand.numel() >= 128:
             pk_idx = pk_cand
@@ -143,9 +641,7 @@ def fit_dr_head(args: argparse.Namespace) -> None:
         effective_scope = "upgrade_nonzero_tier"
     if rr_idx.numel() < 16 or pk_idx.numel() < 16:
         raise ValueError(f"Insufficient decide_upgrade transitions: RR={rr_idx.numel()}, PK={pk_idx.numel()}")
-    print(f"[fit_dr] scope={effective_scope} counts: RR={rr_idx.numel()}, PK={pk_idx.numel()}", flush=True)
 
-    # Precompute deterministic run-level holdout mask on rr_idx to prevent run_id leakage in CV.
     rr_rids = [all_rids[i] if i < len(all_rids) else "unknown" for i in rr_idx.detach().cpu().tolist()]
     rr_hashes = [
         (zlib.crc32(f"{int(args.seed)}:{rid}".encode("utf-8")) & 0xFFFFFFFF) % 100
@@ -231,25 +727,8 @@ def fit_dr_head(args: argparse.Namespace) -> None:
                 if pred_va.std() > 1e-7
                 else 0.0
             )
-            # Zero out row 2 when out-of-sample correlation is non-positive so
-            # the head cannot inject a runaway constant positive reroll bias.
-            guard_note = ""
             if corr <= 0.0:
                 w_final = torch.zeros_like(w_final)
-                guard_note = " [ZEROED: corr<=0]"
-            used_col = rr_mf[:, 2] * 15.0
-            u_multi = used_col >= 1.5
-            u_zero = used_col < 0.5
-            pred_all = X_all @ w_final
-            m0 = float(pred_all[u_zero].mean().item()) if bool(u_zero.any()) else 0.0
-            mm = float(pred_all[u_multi].mean().item()) if bool(u_multi.any()) else 0.0
-            print(
-                f"[fit_dr m={mi + 1}/{len(sds)}] split={split_mode} b_up={global_b.item():+.4f} "
-                f"lam={best_lam:.0f} val_mse={best_mse:.4f} corr={corr:+.4f} "
-                f"mean={float(pred_all.mean()):+.4f} sd={float(pred_all.std()):.4f} "
-                f"(u0={m0:+.4f}, u2+={mm:+.4f}){guard_note}",
-                flush=True,
-            )
             fit_corrs.append(float(corr))
             b_up_globals.append(float(global_b.item()))
             chosen_lams.append(float(best_lam))
@@ -263,6 +742,8 @@ def fit_dr_head(args: argparse.Namespace) -> None:
     payload = dict(ckpt)
     payload["upgrade_reroll_mode"] = "adv_paid"
     payload["dr_fit_info"] = {
+        "method": "dr",
+        "recommended_pess_beta": 1.5,
         "fitted_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "split_modes": split_modes,
         "wave_scale": float(LOW_HP_WAVE_THRESHOLD),
@@ -290,16 +771,28 @@ def fit_dr_head(args: argparse.Namespace) -> None:
     print(f"[fit_dr] saved adv_paid DR checkpoint -> {out_path} (runs={stats.get('runs', 0)})", flush=True)
 
 
+def fit_dr_head(args: argparse.Namespace) -> None:
+    if str(getattr(args, "mode", "local_bellman")) == "local_bellman":
+        _fit_local_bellman(args)
+    else:
+        _fit_legacy_dr(args)
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="Fit control-variate debiased adv_paid upgrade-reroll head")
+    p = argparse.ArgumentParser(description="Calibrate adv_paid upgrade-reroll head (local_bellman or legacy DR)")
+    p.add_argument("--mode", choices=["local_bellman", "dr"], default="local_bellman")
     p.add_argument("--base-checkpoint", required=True)
     p.add_argument("--out-checkpoint", required=True)
     p.add_argument("--episodes-dirs", nargs="+", default=["data_rl/replay"])
     p.add_argument("--extra-dirs", nargs="*", default=[])
     p.add_argument("--cache-dir", default="checkpoints_rl/rl_cache")
     p.add_argument("--max-recent-runs", type=int, default=1800)
-    p.add_argument("--pk-scope", choices=["all_act0", "upgrade_only", "upgrade_nonzero_tier"], default="all_act0",
-                   help="Control-variate baseline scope (all_act0 includes tier-0-only upgrades on clean features)")
+    p.add_argument("--max-fit-samples", type=int, default=2500)
+    p.add_argument("--max-real-rr-eval", type=int, default=1200)
+    p.add_argument("--mc-panels", type=int, default=8)
+    p.add_argument("--lb-lam-grid", default="0.1,0.3,1,3,10,30,100,300,1000,3000")
+    p.add_argument("--recommended-pess-beta", type=float, default=0.0)
+    p.add_argument("--pk-scope", choices=["all_act0", "upgrade_only", "upgrade_nonzero_tier"], default="all_act0")
     p.add_argument("--target-danger", type=int, default=6)
     p.add_argument("--gamma", type=float, default=WAVE_REWARD_GAMMA)
     p.add_argument("--eb-shrinkage", type=float, default=50.0)
