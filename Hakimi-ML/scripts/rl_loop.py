@@ -202,11 +202,23 @@ def _scan_round_replay_metrics(replay_dir: Path, since_ts: float) -> dict[str, A
                             elif a == "reroll":
                                 f_rr += 1
                                 f_rr_spend += float(req.get("reroll_price") or 0.0)
-                                u_slots = req.get("unlocked_slots")
-                                if u_slots is not None and int(u_slots) >= 0:
-                                    if int(u_slots) == 0:
+                                # A true dead reroll only occurs when ALL physical shop slots
+                                # (4 in vanilla Brotato) are locked with zero empty bought slots
+                                # left to refill. base_shop.gd's `unlocked_slots` only counts
+                                # `active_count - locked_count` (excluding bought empty slots),
+                                # so `unlocked_slots == 0` false-positives on legal refill rerolls.
+                                t_slots = req.get("total_slots")
+                                l_count = req.get("locked_count")
+                                if (
+                                    t_slots is not None
+                                    and l_count is not None
+                                    and int(t_slots) > 0
+                                ):
+                                    if int(l_count) >= int(t_slots):
                                         f_all_lk_rr += 1
-                                elif len(offers) > 0 and all(bool(o.get("locked", False)) for o in offers):
+                                elif len(offers) >= 4 and all(
+                                    bool(o.get("locked", False)) for o in offers
+                                ):
                                     f_all_lk_rr += 1
                             elif a == "lock":
                                 f_lk += 1
