@@ -9,8 +9,10 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from ..features import (
+    ARMOR_K,
     CHAR_MECH_DIM,
     CONTEXT_DIM,
+    DODGE_CAP,
     HEXTECH_FEAT_DIM,
     ITEM_TAG_DIM,
     NUM_CHAR_BUCKETS,
@@ -379,6 +381,100 @@ def _masked_smooth_l1(
     return (per_el * mask_f).sum() / count.clamp_min(1.0)
 
 
+# Pure-positive stats where a free delta > 0 can never causally reduce value
+# (at worst marginal gain = 0, e.g. capped dodge or off-type damage).
+# Deliberately excludes stat_range (melee swing travel-time tradeoff).
+# Tuple layout: (core_stat_idx, scale, delta_raw, mode)
+MONO_POSITIVE_SPECS: tuple[tuple[int, float, float, str], ...] = (
+    (0, 100.0, 3.0, "max_hp"),      # stat_max_hp +3
+    (1, 20.0, 2.0, "sustain"),      # stat_hp_regen +2
+    (2, 20.0, 1.0, "sustain"),      # stat_lifesteal +1
+    (3, 100.0, 5.0, "damage"),      # stat_damage +5%
+    (4, 100.0, 2.0, "raw"),         # stat_melee_damage +2
+    (5, 100.0, 2.0, "raw"),         # stat_ranged_damage +2
+    (6, 100.0, 1.0, "raw"),         # stat_elemental_damage +1
+    (7, 100.0, 5.0, "as"),          # stat_attack_speed +5%
+    (8, 100.0, 3.0, "crit"),        # stat_crit_chance +3%
+    (9, 100.0, 2.0, "raw"),         # stat_engineering +2
+    (11, 50.0, 1.0, "armor"),       # stat_armor +1
+    (12, 100.0, 3.0, "dodge"),      # stat_dodge +3%
+    (13, 100.0, 3.0, "raw"),        # stat_speed +3
+    (14, 100.0, 5.0, "raw"),        # stat_luck +5
+    (15, 100.0, 5.0, "raw"),        # stat_harvesting +5
+)
+
+
+def perturb_stats_vec_positive(
+    stats_vec: torch.Tensor,
+    spec_indices: torch.Tensor,
+) -> torch.Tensor:
+    """Apply exact vectorized free-stat perturbations onto encoded ``stats_vec``.
+
+    Mirrors ``features._stats_vector`` for core + derived features so the
+    monotonicity hinge regularizer matches real afterstate geometry.
+    """
+    orig_dtype = stats_vec.dtype
+    sv = stats_vec.float().clone()
+    bsz = sv.shape[0]
+    row_arange = torch.arange(bsz, device=sv.device)
+
+    for s_idx, (col, scale, delta, mode) in enumerate(MONO_POSITIVE_SPECS):
+        mask = spec_indices == s_idx
+        if not bool(mask.any()):
+            continue
+        rows = row_arange[mask]
+        old_raw = sv[rows, col] * scale
+        new_raw = old_raw + delta
+        sv[rows, col] = (new_raw / scale).clamp(-2.0, 4.0)
+
+        if mode == "armor":
+            old_mit = torch.where(
+                old_raw > 0.0, (old_raw / (old_raw + ARMOR_K)).clamp(max=0.85), torch.zeros_like(old_raw)
+            )
+            new_mit = torch.where(
+                new_raw > 0.0, (new_raw / (new_raw + ARMOR_K)).clamp(max=0.85), torch.zeros_like(new_raw)
+            )
+            sv[rows, 21] = new_mit
+            ratio = ((1.0 - old_mit) / (1.0 - new_mit).clamp_min(1e-3)).clamp_min(1.0)
+            sv[rows, 20] = (sv[rows, 20] * ratio).clamp(0.0, 4.0)
+        elif mode == "dodge":
+            old_d = (old_raw.clamp_min(0.0) / 100.0).clamp(0.0, DODGE_CAP)
+            new_d = (new_raw.clamp_min(0.0) / 100.0).clamp(0.0, DODGE_CAP)
+            sv[rows, 22] = new_d
+            sv[rows, 23] = ((DODGE_CAP - new_d) / DODGE_CAP).clamp(0.0, 1.0)
+            ratio = ((1.0 - old_d) / (1.0 - new_d).clamp_min(1e-3)).clamp_min(1.0)
+            sv[rows, 20] = (sv[rows, 20] * ratio).clamp(0.0, 4.0)
+        elif mode == "max_hp":
+            old_hp = (old_raw + 1.0).clamp_min(1.0)
+            new_hp = (new_raw + 1.0).clamp_min(1.0)
+            ratio = (new_hp / old_hp).clamp_min(1.0)
+            sv[rows, 20] = (sv[rows, 20] * ratio).clamp(0.0, 4.0)
+        elif mode == "damage":
+            old_m = (1.0 + old_raw / 100.0).clamp_min(0.05)
+            new_m = (1.0 + new_raw / 100.0).clamp_min(0.05)
+            sv[rows, 29] = new_m
+            ratio = (new_m / old_m).clamp_min(1.0)
+            sv[rows, 24:29] = (sv[rows, 24:29] * ratio.unsqueeze(-1)).clamp(0.0, 6.0)
+        elif mode == "as":
+            old_m = (1.0 + old_raw / 100.0).clamp_min(0.2)
+            new_m = (1.0 + new_raw / 100.0).clamp_min(0.2)
+            sv[rows, 30] = new_m
+            ratio = (new_m / old_m).clamp_min(1.0)
+            sv[rows, 24:29] = (sv[rows, 24:29] * ratio.unsqueeze(-1)).clamp(0.0, 6.0)
+        elif mode == "crit":
+            old_m = 1.0 + (old_raw / 100.0).clamp(0.0, 1.0)
+            new_m = 1.0 + (new_raw / 100.0).clamp(0.0, 1.0)
+            sv[rows, 31] = new_m
+            ratio = (new_m / old_m).clamp_min(1.0)
+            sv[rows, 24:29] = (sv[rows, 24:29] * ratio.unsqueeze(-1)).clamp(0.0, 6.0)
+        elif mode == "sustain":
+            regen_v = sv[rows, 1] * 20.0
+            ls_v = sv[rows, 2] * 20.0
+            sv[rows, 35] = ((regen_v + ls_v) / 20.0).clamp(0.0, 4.0)
+
+    return sv.to(dtype=orig_dtype)
+
+
 def compute_iql_loss(
     model: BuildRLNet,
     target_model: BuildRLNet,
@@ -389,6 +485,8 @@ def compute_iql_loss(
     return_scale: float = 40.0,
     return_tensor_metrics: bool = False,
     train_upgrade_reroll_head: bool = False,
+    mono_weight: float = 0.0,
+    mono_samples: int = 64,
 ) -> tuple[torch.Tensor, dict[str, Any]]:
     """Compute IQL + AWAC-weighted ranking loss for one RL batch."""
     zero = model.v_head.weight.sum() * 0.0
@@ -573,7 +671,40 @@ def compute_iql_loss(
         else:
             aux_loss = aux_loss + 0.05 * ((rem_per * sw_norm).mean() if sw_norm is not None else rem_per.mean())
 
-    total = v_loss + q_loss + meta_loss + 0.5 * rank_loss + aux_loss
+    # Counterfactual monotonicity hinge regularizer (train-only, stop-grad baseline):
+    # penalizes only negative marginal value Q(s + free_positive_stat) < Q(s),
+    # never prescribing stat rankings or forbidding diminishing returns / zero gain.
+    mono_loss = zero
+    if float(mono_weight) > 0.0 and model.training:
+        sb = batch["state_before"]
+        bsz_m = int(out_s["q1"].shape[0])
+        k_m = min(bsz_m, max(1, int(mono_samples)))
+        sub_idx = torch.randperm(bsz_m, device=out_s["q1"].device)[:k_m]
+        spec_idx = torch.randint(
+            0, len(MONO_POSITIVE_SPECS), (k_m,), device=out_s["q1"].device
+        )
+        sub_sb = {name: t.index_select(0, sub_idx) for name, t in sb.items()}
+        pert_batch = {
+            name: (
+                perturb_stats_vec_positive(t, spec_idx) if name == "stats_vec" else t
+            )
+            for name, t in sub_sb.items()
+        }
+        # Disable dropout (keeping autograd enabled) so q_base - q_plus measures
+        # the true counterfactual slope rather than two independent dropout masks.
+        was_training = model.training
+        model.eval()
+        try:
+            with torch.no_grad():
+                out_base_clean = model(sub_sb)
+                q_base = 0.5 * (out_base_clean["q1"] + out_base_clean["q2"])
+            out_plus = model(pert_batch)
+            q_plus = 0.5 * (out_plus["q1"] + out_plus["q2"])
+        finally:
+            model.train(was_training)
+        mono_loss = F.relu(q_base - q_plus).mean()
+
+    total = v_loss + q_loss + meta_loss + 0.5 * rank_loss + aux_loss + float(mono_weight) * mono_loss
     total = torch.nan_to_num(total, nan=0.0, posinf=0.0, neginf=0.0)
 
     if return_tensor_metrics:

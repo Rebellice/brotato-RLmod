@@ -31,6 +31,7 @@ from brotato_ml.catalog import HextechCatalog, load_catalog
 from brotato_ml.dataset import FEATURE_KEYS, INT_FEATURE_KEYS
 from brotato_ml.features import load_item_mech_vocab
 from brotato_ml.models.rl_agent_net import BuildRLNet, compute_iql_loss
+from brotato_ml.sanity_probe import format_sanity_probe_summary, run_physical_sanity_probe
 from brotato_ml.rewards import RETURN_SCALE, WAVE_REWARD_GAMMA
 from brotato_ml.rl_dataset import (
     LOCK_FEAT_DIM,
@@ -127,6 +128,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--patience", type=int, default=8)
+    parser.add_argument(
+        "--mono-weight",
+        dest="mono_weight",
+        type=float,
+        default=1.0,
+        help="Weight for train-only counterfactual monotonicity hinge loss (0 disables)",
+    )
     parser.add_argument("--device", default="auto")
     return parser
 
@@ -811,6 +819,7 @@ def _train_single_member(
                         gamma=float(args.gamma),
                         return_scale=RETURN_SCALE,
                         return_tensor_metrics=True,
+                        mono_weight=float(getattr(args, "mono_weight", 0.0)),
                     )
                 if not bool(torch.isfinite(loss).item()):
                     bad_batches += 1
@@ -1344,6 +1353,26 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
         except Exception:
             pass
 
+    # Lightweight read-only physical sanity probe on the final ensemble checkpoint.
+    sanity_probe_report: dict[str, Any] = {}
+    try:
+        probe_models: list[BuildRLNet] = []
+        sds_for_probe = (
+            [m["best_sd"] for m in members]
+            if ensemble_size > 1
+            else [rep_member["best_sd"]]
+        )
+        for sd_p in sds_for_probe:
+            pm = BuildRLNet(**model_kwargs, item_mech_table=item_mech_table_t).to(device)
+            pm.load_state_dict(sd_p)
+            pm.eval()
+            probe_models.append(pm)
+        sanity_probe_report = run_physical_sanity_probe(probe_models, catalog, device)
+        print(format_sanity_probe_summary(sanity_probe_report), flush=True)
+        del probe_models
+    except Exception as exc:
+        print(f"[sanity_probe] skipped ({exc})", flush=True)
+
     train_wall_sec = time.perf_counter() - t_start
     del init_ckpt, members
     gc.collect()
@@ -1374,7 +1403,9 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
         "dropout": float(args.dropout),
         "d_model": int(model_kwargs["d_model"]),
         "meta_feat_dim": int(META_FEAT_DIM),
+        "mono_weight": float(getattr(args, "mono_weight", 0.0)),
         "upgrade_reroll_mode": "adv_paid",
+        "sanity_probe": sanity_probe_report,
         "seed": seed,
         "num_train_samples": num_train,
         "num_val_samples": num_val,

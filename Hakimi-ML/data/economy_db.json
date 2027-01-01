@@ -989,12 +989,7 @@
           1.0
         ]
       ],
-      "effects": [
-        [
-          "stat_damage",
-          25.0
-        ]
-      ],
+      "effects": [],
       "can_be_looted": true,
       "is_cursed": false,
       "is_meca": false,
@@ -1025,12 +1020,7 @@
           1.25
         ]
       ],
-      "effects": [
-        [
-          "stat_damage",
-          50.0
-        ]
-      ],
+      "effects": [],
       "can_be_looted": true,
       "is_cursed": false,
       "is_meca": false,
@@ -5610,12 +5600,7 @@
           0.5
         ]
       ],
-      "effects": [
-        [
-          "stat_lifesteal",
-          1.0
-        ]
-      ],
+      "effects": [],
       "can_be_looted": true,
       "is_cursed": false,
       "is_meca": false,
@@ -5646,12 +5631,7 @@
           0.65
         ]
       ],
-      "effects": [
-        [
-          "stat_lifesteal",
-          1.0
-        ]
-      ],
+      "effects": [],
       "can_be_looted": true,
       "is_cursed": false,
       "is_meca": false,
@@ -5682,12 +5662,7 @@
           0.8
         ]
       ],
-      "effects": [
-        [
-          "stat_lifesteal",
-          1.0
-        ]
-      ],
+      "effects": [],
       "can_be_looted": true,
       "is_cursed": false,
       "is_meca": false,
@@ -5718,12 +5693,7 @@
           1.0
         ]
       ],
-      "effects": [
-        [
-          "stat_lifesteal",
-          1.0
-        ]
-      ],
+      "effects": [],
       "can_be_looted": true,
       "is_cursed": false,
       "is_meca": false,
@@ -10510,10 +10480,6 @@
         [
           "stat_engineering",
           20.0
-        ],
-        [
-          "stat_engineering",
-          -1.0
         ]
       ],
       "can_be_looted": true,
@@ -10545,12 +10511,7 @@
       "tags": [
         "stat_luck"
       ],
-      "effects": [
-        [
-          "stat_percent_damage",
-          1.0
-        ]
-      ],
+      "effects": [],
       "can_be_looted": true,
       "unlocked_by_default": false,
       "is_cursed": false,
@@ -11435,10 +11396,6 @@
         [
           "stat_lifesteal",
           10.0
-        ],
-        [
-          "stat_percent_damage",
-          2.0
         ]
       ],
       "can_be_looted": true,
@@ -11947,12 +11904,7 @@
         "stat_percent_damage",
         "knockback"
       ],
-      "effects": [
-        [
-          "stat_percent_damage",
-          1.0
-        ]
-      ],
+      "effects": [],
       "can_be_looted": true,
       "unlocked_by_default": true,
       "is_cursed": false,
@@ -11969,10 +11921,6 @@
         "stat_attack_speed"
       ],
       "effects": [
-        [
-          "stat_attack_speed",
-          1.0
-        ],
         [
           "stat_armor",
           -2.0
@@ -12307,10 +12255,6 @@
           5.0
         ],
         [
-          "stat_hp_regeneration",
-          2.0
-        ],
-        [
           "stat_speed",
           -20.0
         ]
@@ -12437,16 +12381,7 @@
       "tags": [
         "stat_hp_regeneration"
       ],
-      "effects": [
-        [
-          "stat_hp_regeneration",
-          1.0
-        ],
-        [
-          "stat_hp_regeneration",
-          -3.0
-        ]
-      ],
+      "effects": [],
       "can_be_looted": true,
       "unlocked_by_default": false,
       "is_cursed": false,
@@ -12538,12 +12473,7 @@
       "tags": [
         "stat_hp_regeneration"
       ],
-      "effects": [
-        [
-          "stat_hp_regeneration",
-          1.0
-        ]
-      ],
+      "effects": [],
       "can_be_looted": true,
       "unlocked_by_default": true,
       "is_cursed": false,
@@ -13413,10 +13343,6 @@
       ],
       "effects": [
         [
-          "stat_luck",
-          2.0
-        ],
-        [
           "stat_armor",
           -2.0
         ]
@@ -13855,10 +13781,6 @@
         [
           "stat_max_hp",
           3.0
-        ],
-        [
-          "stat_max_hp",
-          1.0
         ]
       ],
       "can_be_looted": true,
@@ -14208,10 +14130,6 @@
       "effects": [
         [
           "stat_percent_damage",
-          1.0
-        ],
-        [
-          "stat_percent_damage",
           -5.0
         ]
       ],
@@ -14328,10 +14246,6 @@
         "stat_dodge"
       ],
       "effects": [
-        [
-          "stat_attack_speed",
-          2.0
-        ],
         [
           "stat_range",
           -80.0
@@ -14871,10 +14785,6 @@
       ],
       "effects": [
         [
-          "stat_max_hp",
-          1.0
-        ],
-        [
           "stat_attack_speed",
           -6.0
         ]
@@ -14896,10 +14806,6 @@
         "stat_elemental_damage"
       ],
       "effects": [
-        [
-          "stat_engineering",
-          1.0
-        ],
         [
           "stat_melee_damage",
           -1.0
@@ -16138,10 +16044,6 @@
         [
           "stat_hp_regeneration",
           -2.0
-        ],
-        [
-          "stat_lifesteal",
-          1.0
         ]
       ],
       "can_be_looted": true,
@@ -16167,10 +16069,6 @@
         [
           "stat_speed",
           -3.0
-        ],
-        [
-          "stat_armor",
-          1.0
         ]
       ],
       "can_be_looted": true,
@@ -16196,10 +16094,6 @@
         [
           "stat_crit_chance",
           -3.0
-        ],
-        [
-          "stat_speed",
-          3.0
         ]
       ],
       "can_be_looted": true,
@@ -16225,10 +16119,6 @@
         [
           "stat_dodge",
           -2.0
-        ],
-        [
-          "stat_max_hp",
-          2.0
         ]
       ],
       "can_be_looted": true,
@@ -16254,10 +16144,6 @@
         [
           "stat_attack_speed",
           -4.0
-        ],
-        [
-          "stat_range",
-          10.0
         ]
       ],
       "can_be_looted": true,
@@ -16283,10 +16169,6 @@
         [
           "stat_dodge",
           -3.0
-        ],
-        [
-          "stat_percent_damage",
-          4.0
         ]
       ],
       "can_be_looted": true,
@@ -16312,10 +16194,6 @@
         [
           "stat_percent_damage",
           -5.0
-        ],
-        [
-          "stat_hp_regeneration",
-          2.0
         ]
       ],
       "can_be_looted": true,
@@ -16341,10 +16219,6 @@
         [
           "stat_max_hp",
           -3.0
-        ],
-        [
-          "stat_harvesting",
-          3.0
         ]
       ],
       "can_be_looted": true,
@@ -17786,12 +17660,7 @@
     },
     "character_captain": {
       "id": "character_captain",
-      "effects": [
-        [
-          "xp_gain",
-          60.0
-        ]
-      ],
+      "effects": [],
       "starting_weapons": [
         "weapon_fist_1",
         "weapon_knife_1",
@@ -17922,16 +17791,7 @@
     },
     "character_curious": {
       "id": "character_curious",
-      "effects": [
-        [
-          "xp_gain",
-          2.0
-        ],
-        [
-          "stat_percent_damage",
-          -10.0
-        ]
-      ],
+      "effects": [],
       "starting_weapons": [
         "weapon_brick_1",
         "weapon_cacti_club_1",
@@ -17978,10 +17838,6 @@
     "character_diver": {
       "id": "character_diver",
       "effects": [
-        [
-          "stat_hp_regeneration",
-          1.0
-        ],
         [
           "stat_ranged_damage",
           300.0
@@ -18090,10 +17946,6 @@
     "character_dwarf": {
       "id": "character_dwarf",
       "effects": [
-        [
-          "stat_melee_damage",
-          1.0
-        ],
         [
           "stat_dodge",
           -20.0
@@ -18250,16 +18102,7 @@
     },
     "character_romantic": {
       "id": "character_romantic",
-      "effects": [
-        [
-          "stat_percent_damage",
-          -3.0
-        ],
-        [
-          "stat_armor",
-          -1.0
-        ]
-      ],
+      "effects": [],
       "starting_weapons": [
         "weapon_lute_1",
         "weapon_chopper_1",
@@ -18387,10 +18230,6 @@
         [
           "item_box_recycling_gains",
           75.0
-        ],
-        [
-          "xp_gain",
-          3.0
         ],
         [
           "pickup_range",
@@ -18600,10 +18439,6 @@
       "id": "character_beast_master",
       "effects": [
         [
-          "stat_speed",
-          2.0
-        ],
-        [
           "stat_luck",
           10.0
         ]
@@ -18729,10 +18564,6 @@
       "id": "character_chunky",
       "effects": [
         [
-          "stat_percent_damage",
-          1.0
-        ],
-        [
           "stat_lifesteal",
           -100.0
         ]
@@ -18837,10 +18668,6 @@
     "character_cryptid": {
       "id": "character_cryptid",
       "effects": [
-        [
-          "stat_hp_regeneration",
-          3.0
-        ],
         [
           "stat_lifesteal",
           -100.0
@@ -19310,10 +19137,6 @@
         [
           "stat_harvesting",
           20.0
-        ],
-        [
-          "stat_harvesting",
-          2.0
         ]
       ],
       "starting_weapons": [
@@ -19358,16 +19181,7 @@
     },
     "character_generalist": {
       "id": "character_generalist",
-      "effects": [
-        [
-          "stat_melee_damage",
-          2.0
-        ],
-        [
-          "stat_ranged_damage",
-          1.0
-        ]
-      ],
+      "effects": [],
       "starting_weapons": [
         "weapon_fist_1",
         "weapon_cacti_club_1",
@@ -19618,10 +19432,6 @@
         [
           "stat_range",
           100.0
-        ],
-        [
-          "stat_percent_damage",
-          1.0
         ]
       ],
       "starting_weapons": [
@@ -19716,14 +19526,6 @@
         [
           "stat_luck",
           50.0
-        ],
-        [
-          "stat_max_hp",
-          5.0
-        ],
-        [
-          "stat_max_hp",
-          -2.0
         ]
       ],
       "starting_weapons": [
@@ -19781,10 +19583,6 @@
     "character_knight": {
       "id": "character_knight",
       "effects": [
-        [
-          "stat_melee_damage",
-          2.0
-        ],
         [
           "stat_armor",
           3.0
@@ -20482,10 +20280,6 @@
       "effects": [
         [
           "stat_percent_damage",
-          10.0
-        ],
-        [
-          "stat_percent_damage",
           -400.0
         ]
       ],
@@ -20531,10 +20325,6 @@
         [
           "stat_harvesting",
           15.0
-        ],
-        [
-          "stat_percent_damage",
-          1.0
         ],
         [
           "items_price",
@@ -20700,10 +20490,6 @@
           30.0
         ],
         [
-          "stat_melee_damage",
-          1.0
-        ],
-        [
           "stat_armor",
           -3.0
         ]
@@ -20744,20 +20530,7 @@
     },
     "character_streamer": {
       "id": "character_streamer",
-      "effects": [
-        [
-          "stat_armor",
-          2.0
-        ],
-        [
-          "stat_percent_damage",
-          -1.0
-        ],
-        [
-          "stat_speed",
-          -1.0
-        ]
-      ],
+      "effects": [],
       "starting_weapons": [
         "weapon_fist_1",
         "weapon_stick_1",
@@ -20849,12 +20622,7 @@
     },
     "character_technomage": {
       "id": "character_technomage",
-      "effects": [
-        [
-          "stat_elemental_damage",
-          2.0
-        ]
-      ],
+      "effects": [],
       "starting_weapons": [
         "weapon_wrench_1",
         "weapon_screwdriver_1",
@@ -21008,18 +20776,6 @@
       "effects": [
         [
           "stat_percent_damage",
-          2.0
-        ],
-        [
-          "stat_lifesteal",
-          1.0
-        ],
-        [
-          "stat_armor",
-          1.0
-        ],
-        [
-          "stat_percent_damage",
           -60.0
         ],
         [
@@ -21118,10 +20874,6 @@
     "character_veteran": {
       "id": "character_veteran",
       "effects": [
-        [
-          "stat_percent_damage",
-          1.0
-        ],
         [
           "stat_hp_regeneration",
           -100.0

@@ -420,6 +420,37 @@ assert HEXTECH_FEAT_DIM == 32
 
 
 @lru_cache(maxsize=1)
+def load_item_flat_effects_db() -> dict[str, list[list[Any]]]:
+    """Load authoritative unconditional flat item effects from economy_db.json.
+
+    Prevents legacy replays (recorded before state_serializer.gd filtered
+    storage_method != 0 and stat_scaled != '') from injecting bogus permanent
+    stats such as item_riposte (+300 melee) or item_barricade (+8 armor).
+    """
+    import json
+    from pathlib import Path
+
+    db_path = Path(__file__).resolve().parent.parent / "data" / "economy_db.json"
+    if not db_path.exists():
+        return {}
+    try:
+        raw = json.loads(db_path.read_text(encoding="utf-8"))
+        items = raw.get("items") if isinstance(raw, Mapping) else None
+        if not isinstance(items, Mapping):
+            return {}
+        out: dict[str, list[list[Any]]] = {}
+        for iid, meta in items.items():
+            if not isinstance(meta, Mapping):
+                continue
+            effs = meta.get("effects")
+            if isinstance(effs, list):
+                out[str(iid)] = effs
+        return out
+    except Exception:
+        return {}
+
+
+@lru_cache(maxsize=1)
 def load_item_mech_vocab() -> dict[str, Any]:
     """Load PCK-extracted zero-regex item mechanism vocabulary and matrix."""
     import json
@@ -1100,11 +1131,21 @@ def apply_hypothetical_shop_offer(
     new_gold = max(0.0, _as_float(gold, 0.0) - price)
     state["gold"] = _coerce_number_like(gold, new_gold)
 
-    _apply_effects(state, offer.get("effects"))
-
     kind = str(offer.get("kind", "")).strip().lower()
     offer_id = str(offer.get("id", ""))
-    if kind == "weapon" or (offer.get("weapon_id") is not None and kind != "item"):
+    is_weapon_offer = kind == "weapon" or (
+        offer.get("weapon_id") is not None and kind != "item"
+    )
+    if (not is_weapon_offer) and (kind == "item" or offer_id.startswith("item_")) and offer_id:
+        flat_db = load_item_flat_effects_db()
+        if offer_id in flat_db:
+            _apply_effects(state, flat_db[offer_id])
+        else:
+            _apply_effects(state, offer.get("effects"))
+    else:
+        _apply_effects(state, offer.get("effects"))
+
+    if is_weapon_offer:
         weapons = state.get("weapons")
         if not isinstance(weapons, list):
             weapons = []
@@ -1213,6 +1254,7 @@ __all__ = [
     "character_mechanics",
     "encode_build_state",
     "estimate_weapon_dps",
+    "load_item_flat_effects_db",
     "load_item_mech_vocab",
     "stack_encoded",
 ]

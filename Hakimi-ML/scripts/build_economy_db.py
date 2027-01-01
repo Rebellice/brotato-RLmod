@@ -327,9 +327,10 @@ def _parse_effects(f: Any, entries: dict[str, tuple[int, int]], eff_paths: list[
         val = _as_float(props.get("value"), 0.0)
         if abs(val) <= 1e-9:
             continue
-        # Only keep standard flat/additive stat effects (storage_method 0 or absent).
+        # Only keep standard unconditional flat/additive stat effects (storage_method 0, no stat_scaled).
         sm = _as_int(props.get("storage_method"), 0)
-        if sm == 0:
+        scaled = _as_str(props.get("stat_scaled"))
+        if sm == 0 and not scaled:
             effects.append([key, val])
     return effects
 

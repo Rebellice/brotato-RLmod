@@ -506,6 +506,12 @@ class HakimiMLServer:
             result = self.policy.decide_menu(msg)
             response = {"type": "decision", "req_id": req_id}
             response.update(result)
+            if conn_state is not None and str(msg.get("kind") or "") == "weapon":
+                conn_state["pending_weapon_menu"] = {
+                    "character_id": msg.get("character_id"),
+                    "options": msg.get("options"),
+                    "response": dict(result),
+                }
             self._log_event(
                 run_id,
                 {
@@ -573,6 +579,8 @@ class HakimiMLServer:
         self._episode_files[run_id] = handle
         record = dict(msg)
         record["event"] = "run_start"
+        if conn_state is not None and "pending_weapon_menu" in conn_state:
+            record["weapon_menu"] = conn_state.pop("pending_weapon_menu")
         self._write_record(run_id, record)
         return {"type": "ack", "req_id": msg.get("req_id"), "run_id": run_id}
 

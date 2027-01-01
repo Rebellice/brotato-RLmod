@@ -137,9 +137,17 @@ static func serialize_effects(effects) -> Array:
 		if typeof(e) == TYPE_DICTIONARY:
 			if not e.has("key") or not e.has("value"):
 				continue
+			if int(e.get("storage_method", 0)) != 0:
+				continue
+			if str(e.get("stat_scaled", "")) != "":
+				continue
 			out.push_back([str(e["key"]), float(e["value"])])
 		else:
 			if not ("key" in e) or not ("value" in e):
+				continue
+			if ("storage_method" in e) and int(e.storage_method) != 0:
+				continue
+			if ("stat_scaled" in e) and str(e.stat_scaled) != "":
 				continue
 			out.push_back([str(e.key), float(e.value)])
 	return out
