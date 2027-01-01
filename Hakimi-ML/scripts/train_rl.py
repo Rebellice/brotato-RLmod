@@ -29,6 +29,7 @@ if str(ROOT) not in sys.path:
 
 from brotato_ml.catalog import HextechCatalog, load_catalog
 from brotato_ml.dataset import FEATURE_KEYS, INT_FEATURE_KEYS
+from brotato_ml.features import load_item_mech_vocab
 from brotato_ml.models.rl_agent_net import BuildRLNet, compute_iql_loss
 from brotato_ml.rewards import RETURN_SCALE, WAVE_REWARD_GAMMA
 from brotato_ml.rl_dataset import (
@@ -221,6 +222,7 @@ def _atomic_write_text(text: str, dst: Path) -> None:
 
 
 _MASK_FEATURE_KEYS = frozenset({"weapon_mask", "hextech_mask"})
+_UINT8_FEATURE_KEYS = frozenset({"item_mech_counts"})
 
 
 def _upcast_batch(node: Any) -> Any:
@@ -247,7 +249,7 @@ def _slice_tree(node: Any, idx: Any) -> Any:
 def _compact_storage_dtype(feat_name: str) -> torch.dtype:
     if feat_name in INT_FEATURE_KEYS:
         return torch.int16
-    if feat_name in _MASK_FEATURE_KEYS:
+    if feat_name in _MASK_FEATURE_KEYS or feat_name in _UINT8_FEATURE_KEYS:
         return torch.uint8
     return torch.float16
 
@@ -260,6 +262,10 @@ def _pack_feature_into(
         arr = np.clip(arr, -32768, 32767).astype(np.int16, copy=False)
     elif feat_name in _MASK_FEATURE_KEYS:
         arr = (arr > 0.5).astype(np.uint8, copy=False)
+    elif feat_name in _UINT8_FEATURE_KEYS:
+        arr = np.clip(np.nan_to_num(arr, nan=0.0, posinf=255.0, neginf=0.0), 0.0, 255.0).astype(
+            np.uint8, copy=False
+        )
     else:
         arr = np.clip(np.nan_to_num(arr, nan=0.0, posinf=65000.0, neginf=-65000.0), -65000.0, 65000.0).astype(
             np.float16, copy=False
@@ -537,6 +543,23 @@ def _arch_matches(
     if saved_meta_dim != target_meta_dim:
         # Allow lossless upward migration from 6D (zero-advisor) to 9D (with upgrade offer/cost stats).
         if allow_meta_expand and saved_meta_dim == 6 and target_meta_dim > saved_meta_dim:
+            pass
+        else:
+            return False
+    saved_mech_items = int(saved_kwargs.get("num_mech_items", 0) or 0)
+    saved_mech_tokens = int(saved_kwargs.get("num_mech_tokens", 0) or 0)
+    target_mech_items = int(target_kwargs.get("num_mech_items", 0) or 0)
+    target_mech_tokens = int(target_kwargs.get("num_mech_tokens", 0) or 0)
+    if (saved_mech_items, saved_mech_tokens) != (target_mech_items, target_mech_tokens):
+        # Allow lossless warm-start from legacy checkpoints without item_mech_proj (0, 0)
+        # into zero-initialized residual item_mech_proj.
+        if (
+            allow_meta_expand
+            and saved_mech_items == 0
+            and saved_mech_tokens == 0
+            and target_mech_items > 0
+            and target_mech_tokens > 0
+        ):
             return True
         return False
     return True
@@ -611,6 +634,17 @@ def _load_init_state(
                     f"(upgrade_reroll abs_q -> adv_paid migration)",
                     flush=True,
                 )
+        # Preserve freshly loaded item_mech_table buffer when warm-starting legacy checkpoints
+        # that had no item_mech_proj yet.
+        saved_mech_tokens = int((saved_kwargs or {}).get("num_mech_tokens", 0) or 0)
+        target_mech_tokens = int(model_kwargs.get("num_mech_tokens", 0) or 0)
+        if saved_mech_tokens == 0 and target_mech_tokens > 0:
+            sd.pop("item_mech_table", None)
+            print(
+                f"[train_rl] member {member_idx + 1} warm-started "
+                f"(new item_mech_proj zero-init, tokens=0->{target_mech_tokens})",
+                flush=True,
+            )
         model.load_state_dict(sd, strict=False)
         return True
     except Exception as exc:
@@ -641,6 +675,7 @@ def _train_single_member(
     dataset_stats: Mapping[str, Any],
     best_path: Path,
     latest_path: Path,
+    item_mech_table: torch.Tensor | None = None,
 ) -> dict[str, Any]:
     _seed_everything(member_seed)
     t_member0 = time.perf_counter()
@@ -668,7 +703,7 @@ def _train_single_member(
         except Exception:
             idx_gen = None
 
-        model = BuildRLNet(**model_kwargs).to(device)
+        model = BuildRLNet(**model_kwargs, item_mech_table=item_mech_table).to(device)
         loaded = _load_init_state(init_ckpt, model, model_kwargs, member_idx)
         base_lr = float(args.lr)
         lr_scale = max(0.05, min(1.0, float(getattr(args, "warmstart_lr_scale", 0.35))))
@@ -687,7 +722,7 @@ def _train_single_member(
                     flush=True,
                 )
 
-        target_model = BuildRLNet(**model_kwargs).to(device)
+        target_model = BuildRLNet(**model_kwargs, item_mech_table=item_mech_table).to(device)
         target_model.load_state_dict(model.state_dict())
         target_model.eval()
         for param in target_model.parameters():
@@ -1097,6 +1132,8 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
     if d_model % n_heads != 0:
         d_model = max(n_heads, (d_model // n_heads) * n_heads)
     ensemble_size = max(1, int(getattr(args, "ensemble_size", 1)))
+    item_mech_vocab = load_item_mech_vocab()
+    item_mech_table_t = torch.from_numpy(item_mech_vocab["matrix"])
     model_kwargs: dict[str, Any] = {
         "num_augments": int(catalog.num_augments),
         "feat_dim": int(catalog.feat_dim),
@@ -1106,6 +1143,8 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
         "n_layers": int(n_layers),
         "dropout": float(args.dropout),
         "meta_feat_dim": int(META_FEAT_DIM),
+        "num_mech_items": int(item_mech_vocab["num_mech_items"]),
+        "num_mech_tokens": int(item_mech_vocab["num_tokens"]),
     }
 
     init_ckpt: Mapping[str, Any] | None = None
@@ -1199,6 +1238,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                 dataset_stats=dataset_stats,
                 best_path=best_path,
                 latest_path=latest_path,
+                item_mech_table=item_mech_table_t,
             )
             members.append(res)
     finally:

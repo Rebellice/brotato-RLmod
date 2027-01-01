@@ -24,6 +24,7 @@ from brotato_ml.features import (
     HEXTECH_FEAT_DIM,
     ITEM_TAG_DIM,
     MAX_HEXTECH,
+    MAX_MECH_ITEMS,
     MAX_WEAPONS,
     STATS_FEAT_DIM,
     WEAPON_FEAT_DIM,
@@ -131,6 +132,8 @@ class TestCatalogAndFeatures(unittest.TestCase):
             "hextech_feats": (MAX_HEXTECH, HEXTECH_FEAT_DIM),
             "hextech_mask": (MAX_HEXTECH,),
             "item_tags": (ITEM_TAG_DIM,),
+            "item_mech_ids": (MAX_MECH_ITEMS,),
+            "item_mech_counts": (MAX_MECH_ITEMS,),
         }
         for name, shape in expected_shapes.items():
             arr = encoded[name]

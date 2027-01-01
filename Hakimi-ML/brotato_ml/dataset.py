@@ -46,8 +46,10 @@ FEATURE_KEYS = (
     "hextech_feats",
     "hextech_mask",
     "item_tags",
+    "item_mech_ids",
+    "item_mech_counts",
 )
-INT_FEATURE_KEYS = {"char_idx", "hextech_ids"}
+INT_FEATURE_KEYS = {"char_idx", "hextech_ids", "item_mech_ids"}
 
 
 def _finite(value: Any, default: float = 0.0) -> float:

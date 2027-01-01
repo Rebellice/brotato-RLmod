@@ -31,7 +31,41 @@ from scripts.build_wave_profiles import (
 )
 
 OUT_PATH = ROOT / "data" / "economy_db.json"
+ITEM_MECH_PATH = ROOT / "data" / "item_mech_vocab.json"
 _EXT_RE = re.compile(r"ExtResource\(\s*(\d+)\s*\)")
+
+# Canonical core stat names/aliases (mirrors brotato_ml/features.py).
+_CORE_STAT_ALIASES: dict[str, str] = {
+    "stat_percent_damage": "stat_damage",
+    "stat_hp_regeneration": "stat_hp_regen",
+    "items_price": "stat_items_price",
+    "pickup_range": "stat_pickup_range",
+    "xp_gain": "stat_xp_gain",
+}
+_CORE_STAT_NAMES: frozenset[str] = frozenset(
+    {
+        "stat_max_hp",
+        "stat_hp_regen",
+        "stat_lifesteal",
+        "stat_damage",
+        "stat_melee_damage",
+        "stat_ranged_damage",
+        "stat_elemental_damage",
+        "stat_attack_speed",
+        "stat_crit_chance",
+        "stat_engineering",
+        "stat_range",
+        "stat_armor",
+        "stat_dodge",
+        "stat_speed",
+        "stat_luck",
+        "stat_harvesting",
+        "stat_xp_gain",
+        "stat_pickup_range",
+        "stat_items_price",
+        "stat_curse",
+    }
+)
 
 # Non-"stat_" engine keys that directly govern player stats or shop/economy rules.
 _EXTRA_EFFECT_KEYS: frozenset[str] = frozenset(
@@ -200,6 +234,84 @@ def _parse_scaling(val: str | None) -> list[list[Any]]:
     return out
 
 
+def _extract_item_mech_tokens(
+    f: Any,
+    entries: dict[str, tuple[int, int]],
+    tags: list[str],
+    eff_paths: list[str],
+) -> list[str]:
+    """Extract exact zero-regex mechanism tokens for one ItemData resource.
+
+    Pure flat additive CORE_STAT effects (storage_method == 0, no stat_scaled,
+    non-zero value) are omitted because ``BuildState['stats']`` already encodes
+    them losslessly. Everything else (non-core mechanics, conditional/scaled
+    core stats, authoritative non-stat ``tags``, and script-only ``text_key``)
+    receives a deterministic token.
+    """
+    toks: set[str] = set()
+    for tg in tags:
+        if tg and not tg.startswith("stat_"):
+            toks.add(f"tag:{tg}")
+    for ep in eff_paths:
+        if ep not in entries or not ep.endswith(".tres"):
+            continue
+        _, eprops = _parse_tres(_read_text(f, entries, ep))
+        raw_key = _as_str(eprops.get("key"))
+        ck = _CORE_STAT_ALIASES.get(raw_key, raw_key) if raw_key else ""
+        val = _as_float(eprops.get("value"), 0.0)
+        sm = _as_int(eprops.get("storage_method"), 0)
+        scaled = _as_str(eprops.get("stat_scaled"))
+        tkey = _as_str(eprops.get("text_key"))
+        ckey = _as_str(eprops.get("custom_key"))
+        if ck and ck in _CORE_STAT_NAMES and sm == 0 and not scaled and abs(val) > 1e-9:
+            continue
+        if ck:
+            sign = "pos" if val > 1e-9 else ("neg" if val < -1e-9 else "flag")
+            if ck in _CORE_STAT_NAMES:
+                if scaled:
+                    tok = f"scaled:{ck}:{scaled}:{sign}"
+                elif tkey:
+                    tok = f"cond:{ck}:sm{sm}:{tkey}:{sign}"
+                else:
+                    tok = f"cond:{ck}:sm{sm}:{sign}"
+            else:
+                tok = f"mech:{ck}:{sign}" if sm == 0 else f"mech:{ck}:sm{sm}:{sign}"
+            toks.add(tok)
+        elif tkey:
+            toks.add(f"text:{tkey}")
+        elif ckey:
+            toks.add(f"custom:{ckey}")
+    return sorted(toks)
+
+
+def _build_item_mech_vocab(
+    item_tokens: dict[str, list[str]], source_pck: str
+) -> dict[str, Any]:
+    token_set: set[str] = set()
+    mech_item_ids: list[str] = []
+    for iid in sorted(item_tokens):
+        toks = item_tokens[iid]
+        if toks:
+            mech_item_ids.append(iid)
+            token_set.update(toks)
+    mech_tokens = sorted(token_set)
+    tok_to_idx = {t: i for i, t in enumerate(mech_tokens)}
+    item_to_id = {iid: i + 1 for i, iid in enumerate(mech_item_ids)}  # 0 reserved for PAD
+    item_to_token_indices = {
+        iid: [tok_to_idx[t] for t in item_tokens[iid]] for iid in mech_item_ids
+    }
+    return {
+        "version": 1,
+        "source_pck": source_pck,
+        "num_mech_items": len(mech_item_ids),
+        "num_tokens": len(mech_tokens),
+        "mech_tokens": mech_tokens,
+        "mech_items": mech_item_ids,
+        "item_to_id": item_to_id,
+        "item_to_token_indices": item_to_token_indices,
+    }
+
+
 def _parse_effects(f: Any, entries: dict[str, tuple[int, int]], eff_paths: list[str]) -> list[list[Any]]:
     effects: list[list[Any]] = []
     for ep in eff_paths:
@@ -246,7 +358,7 @@ def _parse_nested_ext_lists(val: str | None, exts: dict[str, str]) -> list[list[
     return []
 
 
-def build_economy_db(pck_path: Path = DEFAULT_PCK) -> dict[str, Any]:
+def build_economy_db(pck_path: Path = DEFAULT_PCK) -> tuple[dict[str, Any], dict[str, Any]]:
     f, entries = read_pck_entries(pck_path)
     try:
         # 0. Classify ALL .tres resources under weapons/items/dlcs by script type.
@@ -359,18 +471,22 @@ def build_economy_db(pck_path: Path = DEFAULT_PCK) -> dict[str, Any]:
 
         # 3. Items
         items_out: dict[str, dict[str, Any]] = {}
+        item_mech_tokens: dict[str, list[str]] = {}
         for p in item_paths:
             exts, props = _parse_tres(_read_text(f, entries, p))
             iid = _as_str(props.get("my_id"))
             if not iid:
                 continue
-            effs = _parse_effects(f, entries, _parse_ext_list(props.get("effects"), exts))
+            eff_paths = _parse_ext_list(props.get("effects"), exts)
+            effs = _parse_effects(f, entries, eff_paths)
+            tags = _parse_str_list(props.get("tags"))
+            item_mech_tokens[iid] = _extract_item_mech_tokens(f, entries, tags, eff_paths)
             items_out[iid] = {
                 "id": iid,
                 "tier": _as_int(props.get("tier"), 0),
                 "price": max(1, _as_int(props.get("value"), 15)),
                 "max_nb": _as_int(props.get("max_nb"), -1),
-                "tags": _parse_str_list(props.get("tags")),
+                "tags": tags,
                 "effects": effs,
                 "can_be_looted": _as_bool(props.get("can_be_looted"), True),
                 "unlocked_by_default": _as_bool(props.get("unlocked_by_default"), True),
@@ -379,6 +495,7 @@ def build_economy_db(pck_path: Path = DEFAULT_PCK) -> dict[str, Any]:
                 "is_mutant": _as_bool(props.get("is_mutant"), False),
                 "min_difficulty": _as_int(props.get("minimum_difficulty"), 0),
             }
+        item_mech_vocab = _build_item_mech_vocab(item_mech_tokens, str(pck_path))
 
         # 4. Upgrades
         upgrades_out: dict[str, dict[str, Any]] = {}
@@ -467,16 +584,21 @@ def build_economy_db(pck_path: Path = DEFAULT_PCK) -> dict[str, Any]:
             "items": items_out,
             "upgrades": upgrades_out,
             "characters": chars_out,
-        }
+        }, item_mech_vocab
     finally:
         f.close()
 
 
 def main() -> None:
-    db = build_economy_db()
+    db, item_mech_vocab = build_economy_db()
     OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
     OUT_PATH.write_text(json.dumps(db, indent=2) + "\n", encoding="utf-8")
+    ITEM_MECH_PATH.write_text(json.dumps(item_mech_vocab, indent=2) + "\n", encoding="utf-8")
     print(f"Wrote {OUT_PATH}")
+    print(
+        f"Wrote {ITEM_MECH_PATH} "
+        f"(mech_items={item_mech_vocab['num_mech_items']}, tokens={item_mech_vocab['num_tokens']})"
+    )
     print("Counts:", db["counts"])
     print("Sample weapon_smg_1:", db["weapons"].get("weapon_smg_1"))
     print("Sample item_coffee:", db["items"].get("item_coffee"))

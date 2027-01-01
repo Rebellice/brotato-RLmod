@@ -86,6 +86,9 @@ class BuildRLNet(nn.Module):
         dim_feedforward: int | None = None,
         dropout: float = 0.20,
         meta_feat_dim: int = META_FEAT_DIM,
+        num_mech_items: int = 0,
+        num_mech_tokens: int = 0,
+        item_mech_table: torch.Tensor | None = None,
     ) -> None:
         super().__init__()
         if num_augments < 0:
@@ -100,6 +103,8 @@ class BuildRLNet(nn.Module):
         self.d_model = int(d_model)
         self.dropout = float(dropout)
         self.meta_feat_dim = int(meta_feat_dim)
+        self.num_mech_items = max(0, int(num_mech_items))
+        self.num_mech_tokens = max(0, int(num_mech_tokens))
         self.vocab_size = self.num_augments + 2
         ff_dim = int(dim_feedforward) if dim_feedforward is not None else d_model * 2
 
@@ -110,6 +115,23 @@ class BuildRLNet(nn.Module):
         )
         self.stats_encoder = _mlp(STATS_FEAT_DIM, d_model, d_model, dropout)
         self.item_encoder = _mlp(ITEM_TAG_DIM, d_model, d_model, dropout)
+        if self.num_mech_items > 0 and self.num_mech_tokens > 0:
+            if item_mech_table is not None:
+                tbl = torch.as_tensor(item_mech_table, dtype=torch.float32)
+            else:
+                tbl = torch.zeros(
+                    (self.num_mech_items + 1, self.num_mech_tokens),
+                    dtype=torch.float32,
+                )
+            self.register_buffer("item_mech_table", tbl, persistent=True)
+            self.item_mech_proj: nn.Linear | None = nn.Linear(
+                self.num_mech_tokens, d_model
+            )
+        else:
+            self.register_buffer(
+                "item_mech_table", torch.zeros((1, 0), dtype=torch.float32), persistent=False
+            )
+            self.item_mech_proj = None
 
         self.weapon_encoder = _mlp(WEAPON_FEAT_DIM, d_model, d_model, dropout)
         self.weapon_pool_proj = _mlp(d_model * 2, d_model, d_model, dropout)
@@ -168,6 +190,11 @@ class BuildRLNet(nn.Module):
         self._init_weights()
         # Bias toward not locking (1-slot freeze opportunity cost) before positive lock returns are learned.
         nn.init.constant_(self.lock_mlp[-1].bias, -0.05)
+        # Strictly zero-initialize residual mechanism projection for lossless warm-start
+        # (step-0 output is exactly 0; step-1 receives immediate exact gradients on all tokens).
+        if self.item_mech_proj is not None:
+            nn.init.zeros_(self.item_mech_proj.weight)
+            nn.init.zeros_(self.item_mech_proj.bias)
 
     def _init_weights(self) -> None:
         for module in self.modules():
@@ -217,6 +244,22 @@ class BuildRLNet(nn.Module):
         )
         stats_h = self.stats_encoder(stats_vec)
         item_h = self.item_encoder(item_tags)
+        if (
+            self.item_mech_proj is not None
+            and "item_mech_ids" in batch
+            and "item_mech_counts" in batch
+        ):
+            m_ids = batch["item_mech_ids"].long().clamp(0, self.num_mech_items)
+            m_cnt = batch["item_mech_counts"].to(dtype=self.item_mech_table.dtype).clamp_min(0.0)
+            dense_items = torch.zeros(
+                (m_ids.shape[0], self.num_mech_items + 1),
+                dtype=self.item_mech_table.dtype,
+                device=m_ids.device,
+            )
+            dense_items.scatter_add_(1, m_ids, m_cnt)
+            token_counts = dense_items @ self.item_mech_table
+            mech_vec = torch.log1p(token_counts.clamp_min(0.0)).to(dtype=item_h.dtype)
+            item_h = item_h + self.item_mech_proj(mech_vec)
 
         w_mask_f = weapon_mask.to(dtype=weapon_feats.dtype)
         w_tokens = self.weapon_encoder(weapon_feats) * w_mask_f.unsqueeze(-1)

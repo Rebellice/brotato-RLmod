@@ -27,6 +27,7 @@ WEAPON_FEAT_DIM = 20
 MAX_HEXTECH = 16
 HEXTECH_FEAT_DIM = 32
 ITEM_TAG_DIM = 32
+MAX_MECH_ITEMS = 48
 
 HEXTECH_PAD_IDX = 0
 HEXTECH_UNK_IDX = 1
@@ -418,6 +419,88 @@ assert len(ITEM_TAG_NAMES) == ITEM_TAG_DIM
 assert HEXTECH_FEAT_DIM == 32
 
 
+@lru_cache(maxsize=1)
+def load_item_mech_vocab() -> dict[str, Any]:
+    """Load PCK-extracted zero-regex item mechanism vocabulary and matrix."""
+    import json
+    from pathlib import Path
+
+    vocab_path = Path(__file__).resolve().parent.parent / "data" / "item_mech_vocab.json"
+    if not vocab_path.exists():
+        return {
+            "num_mech_items": 0,
+            "num_tokens": 0,
+            "mech_tokens": [],
+            "mech_items": [],
+            "item_to_id": {},
+            "matrix": np.zeros((1, 0), dtype=np.float32),
+        }
+    try:
+        raw = json.loads(vocab_path.read_text(encoding="utf-8"))
+        num_items = int(raw.get("num_mech_items", 0) or 0)
+        num_tokens = int(raw.get("num_tokens", 0) or 0)
+        item_to_id = {str(k): int(v) for k, v in (raw.get("item_to_id") or {}).items()}
+        mat = np.zeros((num_items + 1, num_tokens), dtype=np.float32)
+        for iid, idxs in (raw.get("item_to_token_indices") or {}).items():
+            row = item_to_id.get(str(iid), 0)
+            if 1 <= row <= num_items:
+                for tok_idx in idxs:
+                    ti = int(tok_idx)
+                    if 0 <= ti < num_tokens:
+                        mat[row, ti] = 1.0
+        return {
+            "num_mech_items": num_items,
+            "num_tokens": num_tokens,
+            "mech_tokens": list(raw.get("mech_tokens") or []),
+            "mech_items": list(raw.get("mech_items") or []),
+            "item_to_id": item_to_id,
+            "matrix": mat,
+        }
+    except Exception:
+        return {
+            "num_mech_items": 0,
+            "num_tokens": 0,
+            "mech_tokens": [],
+            "mech_items": [],
+            "item_to_id": {},
+            "matrix": np.zeros((1, 0), dtype=np.float32),
+        }
+
+
+def _item_mech_features(state: Mapping[str, Any]) -> tuple[np.ndarray, np.ndarray]:
+    """Encode held mechanism/script items into fixed-length sparse (ids, counts) slots."""
+    ids = np.zeros(MAX_MECH_ITEMS, dtype=np.int64)
+    counts = np.zeros(MAX_MECH_ITEMS, dtype=np.uint8)
+    vocab = load_item_mech_vocab()
+    item_to_id: dict[str, int] = vocab["item_to_id"]
+    if not item_to_id:
+        return ids, counts
+    items = state.get("items") if isinstance(state.get("items"), Mapping) else {}
+    matched: list[tuple[int, int, str]] = []
+    for raw_item_id, raw_count in items.items():
+        item_id = str(raw_item_id or "")
+        if not item_id:
+            continue
+        mid = item_to_id.get(item_id, 0)
+        if mid <= 0:
+            continue
+        cnt = _as_int(raw_count, 0)
+        if cnt <= 0:
+            continue
+        matched.append((cnt, mid, item_id))
+    if not matched:
+        return ids, counts
+    if len(matched) > MAX_MECH_ITEMS:
+        matched.sort(key=lambda x: (-x[0], x[2]))
+        matched = matched[:MAX_MECH_ITEMS]
+    else:
+        matched.sort(key=lambda x: x[1])
+    for slot, (cnt, mid, _) in enumerate(matched):
+        ids[slot] = mid
+        counts[slot] = min(255, cnt)
+    return ids, counts
+
+
 @dataclass
 class EncodedBuildState:
     """Encoded numpy arrays for one canonical BuildState."""
@@ -432,6 +515,8 @@ class EncodedBuildState:
     hextech_feats: np.ndarray
     hextech_mask: np.ndarray
     item_tags: np.ndarray
+    item_mech_ids: np.ndarray
+    item_mech_counts: np.ndarray
 
     def as_dict(self) -> dict[str, np.ndarray]:
         return {field.name: getattr(self, field.name) for field in fields(self)}
@@ -835,6 +920,7 @@ def encode_build_state(
     weapon_feats, weapon_mask = _weapon_features(build_state)
     hextech_ids, hextech_feats, hextech_mask = _hextech_features(build_state, catalog)
     item_tags = _item_tags(build_state)
+    item_mech_ids, item_mech_counts = _item_mech_features(build_state)
 
     return EncodedBuildState(
         char_idx=char_idx,
@@ -847,6 +933,8 @@ def encode_build_state(
         hextech_feats=hextech_feats,
         hextech_mask=hextech_mask,
         item_tags=item_tags,
+        item_mech_ids=item_mech_ids,
+        item_mech_counts=item_mech_counts,
     )
 
 
@@ -1032,7 +1120,7 @@ def apply_hypothetical_shop_offer(
             would_combine=wc_flag,
         )
         state["weapons"] = weapons
-    elif kind == "item" or offer_id.startswith("item_"):
+    elif (kind == "item" or offer_id.startswith("item_")) and offer_id:
         items = state.get("items")
         if not isinstance(items, dict):
             items = dict(items) if isinstance(items, Mapping) else {}
@@ -1110,6 +1198,7 @@ __all__ = [
     "ITEM_TAG_NAMES",
     "KNOWN_CHARACTERS",
     "MAX_HEXTECH",
+    "MAX_MECH_ITEMS",
     "MAX_WEAPONS",
     "NUM_CHAR_BUCKETS",
     "STATS_FEAT_DIM",
@@ -1124,5 +1213,6 @@ __all__ = [
     "character_mechanics",
     "encode_build_state",
     "estimate_weapon_dps",
+    "load_item_mech_vocab",
     "stack_encoded",
 ]

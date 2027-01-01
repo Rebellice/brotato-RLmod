@@ -31,7 +31,7 @@ from .collector_policy import (
     effective_avoid_hextech_ids,
 )
 
-INT_FEATURE_KEYS = {"char_idx", "hextech_ids"}
+INT_FEATURE_KEYS = {"char_idx", "hextech_ids", "item_mech_ids"}
 TIER_BONUS_KEYS = ("silver", "gold", "prismatic")
 
 
@@ -142,6 +142,8 @@ class PureRLPolicy:
             "dim_feedforward",
             "dropout",
             "meta_feat_dim",
+            "num_mech_items",
+            "num_mech_tokens",
         }
         kwargs = {key: saved_kwargs[key] for key in allowed if key in saved_kwargs}
         if "feat_dim" not in kwargs:

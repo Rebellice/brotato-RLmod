@@ -22,7 +22,7 @@ import torch
 from .catalog import HextechCatalog
 from .rl_dataset import LOCK_FEAT_DIM, META_FEAT_DIM, load_rl_transitions
 
-CACHE_SCHEMA_VER = 3
+CACHE_SCHEMA_VER = 4
 DEFAULT_CHUNK_FILES = 250
 
 
@@ -41,6 +41,8 @@ def _compute_code_hash() -> str:
         root / "data" / "wave_profiles.json",
         root / "data" / "hextech_catalog.json",
         root / "data" / "item_effects_db.json",
+        root / "data" / "economy_db.json",
+        root / "data" / "item_mech_vocab.json",
     ):
         h.update(rel.name.encode("utf-8"))
         if rel.exists():

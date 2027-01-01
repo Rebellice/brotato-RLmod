@@ -1,0 +1,1472 @@
+{
+  "version": 1,
+  "source_pck": "C:\\XboxGames\\Brotato\\Brotato.pck",
+  "num_mech_items": 215,
+  "num_tokens": 226,
+  "mech_tokens": [
+    "cond:stat_armor:sm1:effect_gain_stat_end_of_wave:neg",
+    "cond:stat_armor:sm1:effect_stat_while_not_moving:pos",
+    "cond:stat_armor:sm1:effect_upgrade_random_weapon:pos",
+    "cond:stat_attack_speed:sm1:EFFECT_TEMP_STATS_PER_INTERVAL:pos",
+    "cond:stat_attack_speed:sm1:effect_stat_while_not_moving:pos",
+    "cond:stat_attack_speed:sm1:effect_structures_cooldown_reduction:pos",
+    "cond:stat_attack_speed:sm1:effect_unique_weapon_bonus:neg",
+    "cond:stat_attack_speed:sm1:effect_unique_weapon_bonus:pos",
+    "cond:stat_curse:sm1:EFFECT_STAT_ON_LEVEL_UP:pos",
+    "cond:stat_damage:sm1:EFFECT_DECAYING_STAT_ON_CONSUMABLE:pos",
+    "cond:stat_damage:sm1:EFFECT_GAIN_STATS_ON_REROLL:pos",
+    "cond:stat_damage:sm1:EFFECT_TEMP_STATS_PER_INTERVAL:pos",
+    "cond:stat_damage:sm1:effect_gain_stat_end_of_wave:pos",
+    "cond:stat_damage:sm1:effect_on_hit:neg",
+    "cond:stat_damage:sm1:effect_temp_stat_while_being_in_puddle:pos",
+    "cond:stat_dodge:sm1:effect_stat_while_not_moving:pos",
+    "cond:stat_elemental_damage:sm1:EFFECT_GAIN_STAT_FOR_EQUIPPED_ITEM_WITH_STAT:pos",
+    "cond:stat_elemental_damage:sm1:EFFECT_GAIN_STAT_FOR_KILLED_ENEMIES_WHILE_BURNING:pos",
+    "cond:stat_elemental_damage:sm1:EFFECT_WEAPON_SCALING_STATS:pos",
+    "cond:stat_engineering:sm1:EFFECT_WEAPON_SCALING_STATS:pos",
+    "cond:stat_engineering:sm1:effect_gain_stat_end_of_wave:pos",
+    "cond:stat_hp_regen:sm1:EFFECT_STAT_ON_LEVEL_UP:pos",
+    "cond:stat_hp_regen:sm1:EFFECT_TEMP_CONSUMABLE_STAT_WHILE_MAX:pos",
+    "cond:stat_hp_regen:sm1:EFFECT_TEMP_STATS_PER_INTERVAL:pos",
+    "cond:stat_hp_regen:sm1:effect_gain_stat_end_of_wave:pos",
+    "cond:stat_hp_regen:sm1:effect_stat_while_not_moving:pos",
+    "cond:stat_lifesteal:sm1:EFFECT_STAT_ON_LEVEL_UP:pos",
+    "cond:stat_lifesteal:sm1:effect_gain_stat_end_of_wave:pos",
+    "cond:stat_luck:sm1:EFFECT_DEAL_DMG_WHEN_DEATH:pos",
+    "cond:stat_luck:sm1:EFFECT_DEAL_DMG_WHEN_PICKUP_GOLD:pos",
+    "cond:stat_max_hp:sm1:EFFECT_CONSUMABLE_STAT_WHILE_MAX_LIMITED:pos",
+    "cond:stat_max_hp:sm1:EFFECT_GAIN_STATS_ON_REROLL:neg",
+    "cond:stat_max_hp:sm1:EFFECT_STAT_ON_LEVEL_UP:neg",
+    "cond:stat_max_hp:sm1:effect_gain_stat_end_of_wave:neg",
+    "cond:stat_max_hp:sm1:effect_gain_stat_end_of_wave:pos",
+    "cond:stat_max_hp:sm1:effect_unique_weapon_bonus:pos",
+    "cond:stat_melee_damage:sm1:EFFECT_DEAL_DMG_WHEN_DODGE:pos",
+    "cond:stat_melee_damage:sm1:effect_gain_stat_end_of_wave:pos",
+    "cond:stat_speed:sm1:EFFECT_DECAYING_STAT_ON_HIT:pos",
+    "cond:stat_xp_gain:sm1:effect_gain_stat_end_of_wave:pos",
+    "cond:stat_xp_gain:sm1:effect_stat_next_wave:pos",
+    "mech:accuracy:neg",
+    "mech:alien_eyes:pos",
+    "mech:bonus_crit_damage:pos",
+    "mech:bonus_damage_against_targets_above_hp:pos",
+    "mech:bounce:pos",
+    "mech:burn_chance:flag",
+    "mech:burning_cooldown_reduction:neg",
+    "mech:burning_cooldown_reduction:pos",
+    "mech:burning_enemy_hp_percent_damage:pos",
+    "mech:burning_spread:pos",
+    "mech:burning_stacks:pos",
+    "mech:chance_double_gold:pos",
+    "mech:charm_evolved_on_hit:sm4:pos",
+    "mech:consumable_heal:neg",
+    "mech:consumable_heal:pos",
+    "mech:consumable_heal_over_time:sm2:pos",
+    "mech:curse_locked_items:pos",
+    "mech:damage_against_bosses:pos",
+    "mech:damage_taken_on_materials:pos",
+    "mech:dig_sites_every_x_waves:pos",
+    "mech:dismantle_price:neg",
+    "mech:dodge_cap:sm2:pos",
+    "mech:enemy_damage:pos",
+    "mech:enemy_damage:sm1:pos",
+    "mech:enemy_evolution_chance:pos",
+    "mech:enemy_fruit_drops:pos",
+    "mech:enemy_gold_drops:pos",
+    "mech:enemy_health:pos",
+    "mech:enemy_health:sm1:pos",
+    "mech:enemy_speed:neg",
+    "mech:enemy_speed:sm1:pos",
+    "mech:explode_on_consumable:pos",
+    "mech:explode_on_death:pos",
+    "mech:explode_on_evolved_death:pos",
+    "mech:explode_on_hit:pos",
+    "mech:explode_when_below_hp:pos",
+    "mech:explosion_damage:pos",
+    "mech:explosion_size:pos",
+    "mech:extra_elite_next_wave_chance:pos",
+    "mech:extra_enemies_next_wave:pos",
+    "mech:extra_loot_aliens_next_wave:pos",
+    "mech:fire_trail:pos",
+    "mech:fog_visibility:pos",
+    "mech:fossil_count:pos",
+    "mech:free_rerolls:pos",
+    "mech:gain_pct_gold_start_wave:pos",
+    "mech:gain_random_primary_stats_on_go_to_next_wave:sm2:pos",
+    "mech:giant_crit_damage:pos",
+    "mech:gold_drops:pos",
+    "mech:gold_on_crit_kill:sm1:pos",
+    "mech:gold_on_cursed_enemy_kill:pos",
+    "mech:harvesting_growth:pos",
+    "mech:has_plastic_boots:sm2:pos",
+    "mech:heal_on_crit_kill:pos",
+    "mech:heal_on_kill:pos",
+    "mech:heal_on_mutant_kill:pos",
+    "mech:heal_when_pickup_gold:pos",
+    "mech:hit_protection:pos",
+    "mech:hp_cap:flag",
+    "mech:hp_regen_bonus:pos",
+    "mech:hp_start_next_wave:neg",
+    "mech:hp_start_wave:neg",
+    "mech:instant_gold_attracting:pos",
+    "mech:instant_meca_fruit_attracting:pos",
+    "mech:instant_mutant_fruit_attracting:pos",
+    "mech:item_box_gold:pos",
+    "mech:item_goldfish:sm4:pos",
+    "mech:item_hourglass:pos",
+    "mech:item_lifeform_scanner:pos",
+    "mech:item_mirror:sm1:pos",
+    "mech:item_pearl:sm1:pos",
+    "mech:jellyshield_count:pos",
+    "mech:knockback:neg",
+    "mech:knockback:pos",
+    "mech:knockback_aura:sm2:pos",
+    "mech:level_upgrades_modifications:pos",
+    "mech:lock_current_weapons:sm2:pos",
+    "mech:loot_alien_chance:pos",
+    "mech:loot_alien_speed:pos",
+    "mech:lose_hp_per_second:pos",
+    "mech:material_on_evolved_enemy_kill:pos",
+    "mech:minimum_weapon_cooldowns:pos",
+    "mech:modify_every_x_projectile:pos",
+    "mech:mutate_into_better_tier_chance:pos",
+    "mech:mutate_item_on_equip_chance:pos",
+    "mech:mutation_fruit_chance:pos",
+    "mech:number_of_enemies:neg",
+    "mech:number_of_enemies:pos",
+    "mech:one_shot_trees:pos",
+    "mech:pierce_on_crit:pos",
+    "mech:piercing:pos",
+    "mech:piercing_damage:neg",
+    "mech:piercing_damage:pos",
+    "mech:projectile:pos",
+    "mech:projectiles:pos",
+    "mech:projectiles_on_death:pos",
+    "mech:random:sm1:pos",
+    "mech:recycling_gains:pos",
+    "mech:remove_speed:pos",
+    "mech:reroll_price:neg",
+    "mech:slow_meca_on_hit:pos",
+    "mech:slow_time_when_below_hp:pos",
+    "mech:speed_cap:flag",
+    "mech:spines_on_hit:pos",
+    "mech:stat_all:pos",
+    "mech:stat_evolution:neg",
+    "mech:stat_evolution:pos",
+    "mech:structure_attack_speed:pos",
+    "mech:structure_range:pos",
+    "mech:structures_can_crit:pos",
+    "mech:torture:pos",
+    "mech:tree_turrets:pos",
+    "mech:trees:pos",
+    "mech:wandering_bot:pos",
+    "mech:weapon_slot:pos",
+    "scaled:stat_armor:fossil_count:pos",
+    "scaled:stat_attack_speed:living_enemy:pos",
+    "scaled:stat_attack_speed:stat_dodge:pos",
+    "scaled:stat_damage:fossil_count:pos",
+    "scaled:stat_damage:knockback:pos",
+    "scaled:stat_damage:stat_lifesteal:pos",
+    "scaled:stat_damage:stat_luck:pos",
+    "scaled:stat_damage:stat_speed:pos",
+    "scaled:stat_engineering:stat_elemental_damage:pos",
+    "scaled:stat_engineering:structure:neg",
+    "scaled:stat_harvesting:fossil_count:pos",
+    "scaled:stat_hp_regen:burning_enemy:pos",
+    "scaled:stat_hp_regen:common_item:pos",
+    "scaled:stat_hp_regen:fossil_count:pos",
+    "scaled:stat_hp_regen:legendary_item:neg",
+    "scaled:stat_hp_regen:stat_speed:pos",
+    "scaled:stat_lifesteal:fossil_count:pos",
+    "scaled:stat_luck:stat_crit_chance:pos",
+    "scaled:stat_max_hp:fossil_count:pos",
+    "scaled:stat_max_hp:materials:pos",
+    "scaled:stat_max_hp:stat_armor:pos",
+    "scaled:stat_range:fossil_count:pos",
+    "scaled:stat_speed:fossil_count:pos",
+    "tag:consumable",
+    "tag:economy",
+    "tag:exploration",
+    "tag:explosive",
+    "tag:knockback",
+    "tag:less_enemies",
+    "tag:less_enemy_speed",
+    "tag:lock",
+    "tag:more_enemies",
+    "tag:number_of_enemies",
+    "tag:pet",
+    "tag:pickup",
+    "tag:stand_still",
+    "tag:structure",
+    "tag:xp_gain",
+    "text:EFFECT_BROKEN_HOURGLASS",
+    "text:EFFECT_BROKEN_MIRROR",
+    "text:EFFECT_DINO_EGG_1",
+    "text:EFFECT_DINO_EGG_2",
+    "text:EFFECT_DINO_EGG_3",
+    "text:EFFECT_GOLDFISH_USED",
+    "text:EFFECT_HEAL_WHEN_DODGE",
+    "text:EFFECT_LOST_ON_HIT",
+    "text:EFFECT_PET_AMMOSAURUS",
+    "text:EFFECT_PET_BLAZEMANDER",
+    "text:EFFECT_PET_BONK_DOG",
+    "text:EFFECT_PET_BOT_O_MINE",
+    "text:EFFECT_PET_CATLING_GUN",
+    "text:EFFECT_PET_DOC_MOTH",
+    "text:EFFECT_PET_HUNGRY_HUNGRY_DINOSAUR",
+    "text:EFFECT_PET_LOOTWORM",
+    "text:EFFECT_PET_MOSQUITOR",
+    "text:EFFECT_PET_RATZILLA",
+    "text:EFFECT_PET_SCAPEGOAT",
+    "text:EFFECT_SWAP_MAX_MIN_STAT_POS",
+    "text:EFFECT_USED_LIFEFORM_SCANNER",
+    "text:EFFECT_WHISTLE_SOUND",
+    "text:effect_dart_trap",
+    "text:effect_garden",
+    "text:effect_landmines",
+    "text:effect_turret",
+    "text:effect_turret_damage_taken",
+    "text:effect_turret_flame",
+    "text:effect_turret_healing",
+    "text:effect_turret_laser",
+    "text:effect_turret_rocket",
+    "text:effect_tyler"
+  ],
+  "mech_items": [
+    "item_acid",
+    "item_adrenaline",
+    "item_alien_baby",
+    "item_alien_eyes",
+    "item_alien_tongue",
+    "item_alien_worm",
+    "item_ammosaurus",
+    "item_anvil",
+    "item_ashes",
+    "item_axolotl",
+    "item_baby_elephant",
+    "item_baby_gecko",
+    "item_baby_squid",
+    "item_baby_with_a_beard",
+    "item_bag",
+    "item_bait",
+    "item_ball_and_chain",
+    "item_bandana",
+    "item_banner",
+    "item_barnacle",
+    "item_barricade",
+    "item_bean_teacher",
+    "item_big_arms",
+    "item_black_belt",
+    "item_black_flag",
+    "item_blazemander",
+    "item_bleeding_turret",
+    "item_blood_donation",
+    "item_bloody_hand",
+    "item_bone_dice",
+    "item_bonk_dog",
+    "item_boosted_mitosis",
+    "item_bot_o_mine",
+    "item_boxing_glove",
+    "item_broken_hourglass",
+    "item_broken_mirror",
+    "item_builder_turret_0",
+    "item_builder_turret_1",
+    "item_builder_turret_2",
+    "item_builder_turret_3",
+    "item_campfire",
+    "item_candle",
+    "item_candy_bag",
+    "item_catling_gun",
+    "item_cauldron",
+    "item_celery_tea",
+    "item_chameleon",
+    "item_chimera_cells",
+    "item_clockwork_wasp",
+    "item_cog",
+    "item_coil",
+    "item_community_support",
+    "item_coral",
+    "item_coupon",
+    "item_crown",
+    "item_crystal",
+    "item_cute_monkey",
+    "item_cyberball",
+    "item_cybernetic_arm",
+    "item_dangerous_bunny",
+    "item_dart_trap",
+    "item_decomposing_flesh",
+    "item_dig_site",
+    "item_dino_egg",
+    "item_dino_egg_1",
+    "item_dino_egg_2",
+    "item_diploma",
+    "item_doc_moth",
+    "item_dynamite",
+    "item_eldritch_figurine",
+    "item_estys_couch",
+    "item_evil_hat",
+    "item_exothermic_reaction",
+    "item_explosive_shells",
+    "item_extra_stomach",
+    "item_eyepatch",
+    "item_eyes_surgery",
+    "item_failsafe_core",
+    "item_fairy",
+    "item_fish_hook",
+    "item_flare",
+    "item_focus",
+    "item_fossil_jaw",
+    "item_fossil_left_arm",
+    "item_fossil_left_leg",
+    "item_fossil_right_arm",
+    "item_fossil_right_leg",
+    "item_fossil_skull",
+    "item_fossil_spine",
+    "item_fossil_tail",
+    "item_fossil_tooth",
+    "item_fried_rice",
+    "item_frozen_heart",
+    "item_fruit_basket",
+    "item_garden",
+    "item_gentle_alien",
+    "item_ghost_outfit",
+    "item_giant_belt",
+    "item_goblet",
+    "item_goldfish",
+    "item_goldfish_used",
+    "item_greek_fire",
+    "item_grinds_magical_leaf",
+    "item_handcuffs",
+    "item_honey",
+    "item_hourglass",
+    "item_hungry_hungry_dinosaur",
+    "item_hunting_trophy",
+    "item_improved_tools",
+    "item_infected_skin",
+    "item_jamming_backpack",
+    "item_jelly",
+    "item_jellyshield",
+    "item_jerky",
+    "item_knot",
+    "item_krakens_eye",
+    "item_landmines",
+    "item_lantern",
+    "item_lemonade",
+    "item_lifeform_scanner",
+    "item_lighthouse",
+    "item_little_frog",
+    "item_lootworm",
+    "item_lost_organ",
+    "item_lucky_coin",
+    "item_lumberjack_shirt",
+    "item_lure",
+    "item_magma_boots",
+    "item_mammoth",
+    "item_meca_evolved_leap",
+    "item_medikit",
+    "item_metal_detector",
+    "item_mirror",
+    "item_mosquitor",
+    "item_mouse",
+    "item_mud_lover",
+    "item_mut_evolved_leap",
+    "item_mutation",
+    "item_nail",
+    "item_padding",
+    "item_peacock",
+    "item_pearl",
+    "item_penguin",
+    "item_piggy_bank",
+    "item_pile_of_books",
+    "item_plastic_boots",
+    "item_plastic_explosive",
+    "item_pocket_factory",
+    "item_pocket_watch",
+    "item_potion",
+    "item_power_generator",
+    "item_predators_claw",
+    "item_pumpkin",
+    "item_pyromaniac",
+    "item_raptor_eye",
+    "item_ratzilla",
+    "item_recycling_machine",
+    "item_retromations_hoodie",
+    "item_ricochet",
+    "item_rip_and_tear",
+    "item_riposte",
+    "item_robot_arm",
+    "item_rusty_antenna",
+    "item_sad_tomato",
+    "item_saltwater",
+    "item_scapegoat",
+    "item_scar",
+    "item_scared_sausage",
+    "item_scarf",
+    "item_seashell",
+    "item_shackles",
+    "item_sharp_bullet",
+    "item_shaving_foam_can_meca",
+    "item_shaving_foam_can_mutant",
+    "item_sifds_relic",
+    "item_silver_bullet",
+    "item_small_fish",
+    "item_smelly_rafflesia",
+    "item_snail",
+    "item_snake",
+    "item_snowball",
+    "item_spicy_sauce",
+    "item_spider",
+    "item_spyglass",
+    "item_starfish",
+    "item_statue",
+    "item_stone_skin",
+    "item_strange_book",
+    "item_sunken_bell",
+    "item_tardigrade",
+    "item_tentacle",
+    "item_titanium_excess",
+    "item_torture",
+    "item_treasure_map",
+    "item_tree",
+    "item_triangle_of_power",
+    "item_turret",
+    "item_turret_flame",
+    "item_turret_healing",
+    "item_turret_laser",
+    "item_turret_rocket",
+    "item_tyler",
+    "item_ugly_tooth",
+    "item_used_lifeform_scanner",
+    "item_vigilante_ring",
+    "item_virus",
+    "item_wandering_bot",
+    "item_weird_food",
+    "item_weird_ghost",
+    "item_whetstone",
+    "item_whistle",
+    "item_white_flag",
+    "item_wildfire_mutation",
+    "item_will_o_the_wisp",
+    "item_wisdom"
+  ],
+  "item_to_id": {
+    "item_acid": 1,
+    "item_adrenaline": 2,
+    "item_alien_baby": 3,
+    "item_alien_eyes": 4,
+    "item_alien_tongue": 5,
+    "item_alien_worm": 6,
+    "item_ammosaurus": 7,
+    "item_anvil": 8,
+    "item_ashes": 9,
+    "item_axolotl": 10,
+    "item_baby_elephant": 11,
+    "item_baby_gecko": 12,
+    "item_baby_squid": 13,
+    "item_baby_with_a_beard": 14,
+    "item_bag": 15,
+    "item_bait": 16,
+    "item_ball_and_chain": 17,
+    "item_bandana": 18,
+    "item_banner": 19,
+    "item_barnacle": 20,
+    "item_barricade": 21,
+    "item_bean_teacher": 22,
+    "item_big_arms": 23,
+    "item_black_belt": 24,
+    "item_black_flag": 25,
+    "item_blazemander": 26,
+    "item_bleeding_turret": 27,
+    "item_blood_donation": 28,
+    "item_bloody_hand": 29,
+    "item_bone_dice": 30,
+    "item_bonk_dog": 31,
+    "item_boosted_mitosis": 32,
+    "item_bot_o_mine": 33,
+    "item_boxing_glove": 34,
+    "item_broken_hourglass": 35,
+    "item_broken_mirror": 36,
+    "item_builder_turret_0": 37,
+    "item_builder_turret_1": 38,
+    "item_builder_turret_2": 39,
+    "item_builder_turret_3": 40,
+    "item_campfire": 41,
+    "item_candle": 42,
+    "item_candy_bag": 43,
+    "item_catling_gun": 44,
+    "item_cauldron": 45,
+    "item_celery_tea": 46,
+    "item_chameleon": 47,
+    "item_chimera_cells": 48,
+    "item_clockwork_wasp": 49,
+    "item_cog": 50,
+    "item_coil": 51,
+    "item_community_support": 52,
+    "item_coral": 53,
+    "item_coupon": 54,
+    "item_crown": 55,
+    "item_crystal": 56,
+    "item_cute_monkey": 57,
+    "item_cyberball": 58,
+    "item_cybernetic_arm": 59,
+    "item_dangerous_bunny": 60,
+    "item_dart_trap": 61,
+    "item_decomposing_flesh": 62,
+    "item_dig_site": 63,
+    "item_dino_egg": 64,
+    "item_dino_egg_1": 65,
+    "item_dino_egg_2": 66,
+    "item_diploma": 67,
+    "item_doc_moth": 68,
+    "item_dynamite": 69,
+    "item_eldritch_figurine": 70,
+    "item_estys_couch": 71,
+    "item_evil_hat": 72,
+    "item_exothermic_reaction": 73,
+    "item_explosive_shells": 74,
+    "item_extra_stomach": 75,
+    "item_eyepatch": 76,
+    "item_eyes_surgery": 77,
+    "item_failsafe_core": 78,
+    "item_fairy": 79,
+    "item_fish_hook": 80,
+    "item_flare": 81,
+    "item_focus": 82,
+    "item_fossil_jaw": 83,
+    "item_fossil_left_arm": 84,
+    "item_fossil_left_leg": 85,
+    "item_fossil_right_arm": 86,
+    "item_fossil_right_leg": 87,
+    "item_fossil_skull": 88,
+    "item_fossil_spine": 89,
+    "item_fossil_tail": 90,
+    "item_fossil_tooth": 91,
+    "item_fried_rice": 92,
+    "item_frozen_heart": 93,
+    "item_fruit_basket": 94,
+    "item_garden": 95,
+    "item_gentle_alien": 96,
+    "item_ghost_outfit": 97,
+    "item_giant_belt": 98,
+    "item_goblet": 99,
+    "item_goldfish": 100,
+    "item_goldfish_used": 101,
+    "item_greek_fire": 102,
+    "item_grinds_magical_leaf": 103,
+    "item_handcuffs": 104,
+    "item_honey": 105,
+    "item_hourglass": 106,
+    "item_hungry_hungry_dinosaur": 107,
+    "item_hunting_trophy": 108,
+    "item_improved_tools": 109,
+    "item_infected_skin": 110,
+    "item_jamming_backpack": 111,
+    "item_jelly": 112,
+    "item_jellyshield": 113,
+    "item_jerky": 114,
+    "item_knot": 115,
+    "item_krakens_eye": 116,
+    "item_landmines": 117,
+    "item_lantern": 118,
+    "item_lemonade": 119,
+    "item_lifeform_scanner": 120,
+    "item_lighthouse": 121,
+    "item_little_frog": 122,
+    "item_lootworm": 123,
+    "item_lost_organ": 124,
+    "item_lucky_coin": 125,
+    "item_lumberjack_shirt": 126,
+    "item_lure": 127,
+    "item_magma_boots": 128,
+    "item_mammoth": 129,
+    "item_meca_evolved_leap": 130,
+    "item_medikit": 131,
+    "item_metal_detector": 132,
+    "item_mirror": 133,
+    "item_mosquitor": 134,
+    "item_mouse": 135,
+    "item_mud_lover": 136,
+    "item_mut_evolved_leap": 137,
+    "item_mutation": 138,
+    "item_nail": 139,
+    "item_padding": 140,
+    "item_peacock": 141,
+    "item_pearl": 142,
+    "item_penguin": 143,
+    "item_piggy_bank": 144,
+    "item_pile_of_books": 145,
+    "item_plastic_boots": 146,
+    "item_plastic_explosive": 147,
+    "item_pocket_factory": 148,
+    "item_pocket_watch": 149,
+    "item_potion": 150,
+    "item_power_generator": 151,
+    "item_predators_claw": 152,
+    "item_pumpkin": 153,
+    "item_pyromaniac": 154,
+    "item_raptor_eye": 155,
+    "item_ratzilla": 156,
+    "item_recycling_machine": 157,
+    "item_retromations_hoodie": 158,
+    "item_ricochet": 159,
+    "item_rip_and_tear": 160,
+    "item_riposte": 161,
+    "item_robot_arm": 162,
+    "item_rusty_antenna": 163,
+    "item_sad_tomato": 164,
+    "item_saltwater": 165,
+    "item_scapegoat": 166,
+    "item_scar": 167,
+    "item_scared_sausage": 168,
+    "item_scarf": 169,
+    "item_seashell": 170,
+    "item_shackles": 171,
+    "item_sharp_bullet": 172,
+    "item_shaving_foam_can_meca": 173,
+    "item_shaving_foam_can_mutant": 174,
+    "item_sifds_relic": 175,
+    "item_silver_bullet": 176,
+    "item_small_fish": 177,
+    "item_smelly_rafflesia": 178,
+    "item_snail": 179,
+    "item_snake": 180,
+    "item_snowball": 181,
+    "item_spicy_sauce": 182,
+    "item_spider": 183,
+    "item_spyglass": 184,
+    "item_starfish": 185,
+    "item_statue": 186,
+    "item_stone_skin": 187,
+    "item_strange_book": 188,
+    "item_sunken_bell": 189,
+    "item_tardigrade": 190,
+    "item_tentacle": 191,
+    "item_titanium_excess": 192,
+    "item_torture": 193,
+    "item_treasure_map": 194,
+    "item_tree": 195,
+    "item_triangle_of_power": 196,
+    "item_turret": 197,
+    "item_turret_flame": 198,
+    "item_turret_healing": 199,
+    "item_turret_laser": 200,
+    "item_turret_rocket": 201,
+    "item_tyler": 202,
+    "item_ugly_tooth": 203,
+    "item_used_lifeform_scanner": 204,
+    "item_vigilante_ring": 205,
+    "item_virus": 206,
+    "item_wandering_bot": 207,
+    "item_weird_food": 208,
+    "item_weird_ghost": 209,
+    "item_whetstone": 210,
+    "item_whistle": 211,
+    "item_white_flag": 212,
+    "item_wildfire_mutation": 213,
+    "item_will_o_the_wisp": 214,
+    "item_wisdom": 215
+  },
+  "item_to_token_indices": {
+    "item_acid": [
+      113
+    ],
+    "item_adrenaline": [
+      200
+    ],
+    "item_alien_baby": [
+      68
+    ],
+    "item_alien_eyes": [
+      42
+    ],
+    "item_alien_tongue": [
+      114,
+      183,
+      190
+    ],
+    "item_alien_worm": [
+      54
+    ],
+    "item_ammosaurus": [
+      189,
+      202
+    ],
+    "item_anvil": [
+      2
+    ],
+    "item_ashes": [
+      0
+    ],
+    "item_axolotl": [
+      213
+    ],
+    "item_baby_elephant": [
+      29,
+      190
+    ],
+    "item_baby_gecko": [
+      103,
+      190
+    ],
+    "item_baby_squid": [
+      21
+    ],
+    "item_baby_with_a_beard": [
+      136
+    ],
+    "item_bag": [
+      106,
+      180,
+      181
+    ],
+    "item_bait": [
+      80,
+      188
+    ],
+    "item_ball_and_chain": [
+      114,
+      122,
+      183
+    ],
+    "item_bandana": [
+      131
+    ],
+    "item_banner": [
+      113
+    ],
+    "item_barnacle": [
+      8,
+      116,
+      193
+    ],
+    "item_barricade": [
+      1,
+      114,
+      183,
+      191
+    ],
+    "item_bean_teacher": [
+      193
+    ],
+    "item_big_arms": [
+      114,
+      183
+    ],
+    "item_black_belt": [
+      114,
+      183,
+      193
+    ],
+    "item_black_flag": [
+      63,
+      68,
+      91,
+      128,
+      187
+    ],
+    "item_blazemander": [
+      189,
+      203
+    ],
+    "item_bleeding_turret": [
+      192,
+      220
+    ],
+    "item_blood_donation": [
+      120
+    ],
+    "item_bloody_hand": [
+      120,
+      161
+    ],
+    "item_bone_dice": [
+      10,
+      31
+    ],
+    "item_bonk_dog": [
+      182,
+      189,
+      204
+    ],
+    "item_boosted_mitosis": [
+      126,
+      146
+    ],
+    "item_bot_o_mine": [
+      189,
+      192,
+      205
+    ],
+    "item_boxing_glove": [
+      114,
+      183
+    ],
+    "item_broken_hourglass": [
+      101,
+      194
+    ],
+    "item_broken_mirror": [
+      195
+    ],
+    "item_builder_turret_0": [
+      134
+    ],
+    "item_builder_turret_1": [
+      134
+    ],
+    "item_builder_turret_2": [
+      134,
+      135
+    ],
+    "item_builder_turret_3": [
+      135
+    ],
+    "item_campfire": [
+      83
+    ],
+    "item_candle": [
+      83,
+      127,
+      184
+    ],
+    "item_candy_bag": [
+      79,
+      87
+    ],
+    "item_catling_gun": [
+      189,
+      206
+    ],
+    "item_cauldron": [
+      9,
+      190
+    ],
+    "item_celery_tea": [
+      39,
+      40,
+      69,
+      193
+    ],
+    "item_chameleon": [
+      15,
+      191
+    ],
+    "item_chimera_cells": [
+      125
+    ],
+    "item_clockwork_wasp": [
+      148,
+      192
+    ],
+    "item_cog": [
+      114,
+      183
+    ],
+    "item_coil": [
+      114,
+      160,
+      183
+    ],
+    "item_community_support": [
+      157
+    ],
+    "item_coral": [
+      25,
+      191
+    ],
+    "item_coupon": [
+      180
+    ],
+    "item_crown": [
+      92
+    ],
+    "item_crystal": [
+      3,
+      201
+    ],
+    "item_cute_monkey": [
+      97,
+      190
+    ],
+    "item_cyberball": [
+      28
+    ],
+    "item_cybernetic_arm": [
+      155
+    ],
+    "item_dangerous_bunny": [
+      85,
+      180
+    ],
+    "item_dart_trap": [
+      192,
+      216
+    ],
+    "item_decomposing_flesh": [
+      26,
+      32
+    ],
+    "item_dig_site": [
+      60
+    ],
+    "item_dino_egg": [
+      189,
+      198
+    ],
+    "item_dino_egg_1": [
+      189,
+      196
+    ],
+    "item_dino_egg_2": [
+      189,
+      197
+    ],
+    "item_diploma": [
+      193
+    ],
+    "item_doc_moth": [
+      189,
+      207
+    ],
+    "item_dynamite": [
+      77,
+      182
+    ],
+    "item_eldritch_figurine": [
+      96,
+      146
+    ],
+    "item_estys_couch": [
+      171
+    ],
+    "item_evil_hat": [
+      89,
+      180,
+      190
+    ],
+    "item_exothermic_reaction": [
+      74,
+      182
+    ],
+    "item_explosive_shells": [
+      77,
+      78,
+      182
+    ],
+    "item_extra_stomach": [
+      30
+    ],
+    "item_eyepatch": [
+      41,
+      130
+    ],
+    "item_eyes_surgery": [
+      48
+    ],
+    "item_failsafe_core": [
+      59
+    ],
+    "item_fairy": [
+      168,
+      170
+    ],
+    "item_fish_hook": [
+      57,
+      186
+    ],
+    "item_flare": [
+      63,
+      121,
+      128,
+      187
+    ],
+    "item_focus": [
+      6
+    ],
+    "item_fossil_jaw": [
+      84,
+      172
+    ],
+    "item_fossil_left_arm": [
+      84,
+      156
+    ],
+    "item_fossil_left_leg": [
+      84,
+      178
+    ],
+    "item_fossil_right_arm": [
+      84,
+      174
+    ],
+    "item_fossil_right_leg": [
+      84,
+      177
+    ],
+    "item_fossil_skull": [
+      84,
+      159
+    ],
+    "item_fossil_spine": [
+      84,
+      169
+    ],
+    "item_fossil_tail": [
+      84,
+      166
+    ],
+    "item_fossil_tooth": [
+      84
+    ],
+    "item_fried_rice": [
+      167
+    ],
+    "item_frozen_heart": [
+      18,
+      47
+    ],
+    "item_fruit_basket": [
+      66,
+      179
+    ],
+    "item_garden": [
+      179,
+      192,
+      217
+    ],
+    "item_gentle_alien": [
+      128,
+      187
+    ],
+    "item_ghost_outfit": [
+      62
+    ],
+    "item_giant_belt": [
+      88
+    ],
+    "item_goblet": [
+      95
+    ],
+    "item_goldfish": [
+      107
+    ],
+    "item_goldfish_used": [
+      199
+    ],
+    "item_greek_fire": [
+      49,
+      83
+    ],
+    "item_grinds_magical_leaf": [
+      24,
+      27,
+      34
+    ],
+    "item_handcuffs": [
+      99
+    ],
+    "item_honey": [
+      77,
+      78,
+      182
+    ],
+    "item_hourglass": [
+      101,
+      108
+    ],
+    "item_hungry_hungry_dinosaur": [
+      189,
+      208
+    ],
+    "item_hunting_trophy": [
+      90
+    ],
+    "item_improved_tools": [
+      5,
+      192
+    ],
+    "item_infected_skin": [
+      54,
+      144
+    ],
+    "item_jamming_backpack": [
+      141,
+      147
+    ],
+    "item_jelly": [
+      35
+    ],
+    "item_jellyshield": [
+      112,
+      189
+    ],
+    "item_jerky": [
+      55,
+      56,
+      179
+    ],
+    "item_knot": [
+      117
+    ],
+    "item_krakens_eye": [
+      75,
+      182
+    ],
+    "item_landmines": [
+      182,
+      192,
+      218
+    ],
+    "item_lantern": [
+      83,
+      114,
+      115,
+      183
+    ],
+    "item_lemonade": [
+      55,
+      179
+    ],
+    "item_lifeform_scanner": [
+      109,
+      114
+    ],
+    "item_lighthouse": [
+      83,
+      165
+    ],
+    "item_little_frog": [
+      190
+    ],
+    "item_lootworm": [
+      180,
+      189,
+      190,
+      209
+    ],
+    "item_lost_organ": [
+      54
+    ],
+    "item_lucky_coin": [
+      173
+    ],
+    "item_lumberjack_shirt": [
+      129,
+      181
+    ],
+    "item_lure": [
+      81
+    ],
+    "item_magma_boots": [
+      82,
+      120
+    ],
+    "item_mammoth": [
+      114,
+      183
+    ],
+    "item_meca_evolved_leap": [
+      104,
+      147
+    ],
+    "item_medikit": [
+      23
+    ],
+    "item_metal_detector": [
+      52,
+      180,
+      190
+    ],
+    "item_mirror": [
+      110
+    ],
+    "item_mosquitor": [
+      189,
+      210
+    ],
+    "item_mouse": [
+      128,
+      187
+    ],
+    "item_mud_lover": [
+      14
+    ],
+    "item_mut_evolved_leap": [
+      105,
+      146,
+      147
+    ],
+    "item_mutation": [
+      113
+    ],
+    "item_nail": [
+      19
+    ],
+    "item_padding": [
+      175
+    ],
+    "item_peacock": [
+      40,
+      64,
+      193
+    ],
+    "item_pearl": [
+      111,
+      162
+    ],
+    "item_penguin": [
+      22
+    ],
+    "item_piggy_bank": [
+      86
+    ],
+    "item_pile_of_books": [
+      150
+    ],
+    "item_plastic_boots": [
+      93
+    ],
+    "item_plastic_explosive": [
+      78,
+      182
+    ],
+    "item_pocket_factory": [
+      152,
+      181,
+      192
+    ],
+    "item_pocket_watch": [
+      142
+    ],
+    "item_potion": [
+      100
+    ],
+    "item_power_generator": [
+      163
+    ],
+    "item_predators_claw": [
+      54
+    ],
+    "item_pumpkin": [
+      133
+    ],
+    "item_pyromaniac": [
+      51
+    ],
+    "item_raptor_eye": [
+      43
+    ],
+    "item_ratzilla": [
+      189,
+      211
+    ],
+    "item_recycling_machine": [
+      138,
+      180
+    ],
+    "item_retromations_hoodie": [
+      158
+    ],
+    "item_ricochet": [
+      45
+    ],
+    "item_rip_and_tear": [
+      73,
+      182
+    ],
+    "item_riposte": [
+      36
+    ],
+    "item_robot_arm": [
+      20,
+      33,
+      37
+    ],
+    "item_rusty_antenna": [
+      149,
+      192
+    ],
+    "item_sad_tomato": [
+      102
+    ],
+    "item_saltwater": [
+      38
+    ],
+    "item_scapegoat": [
+      189,
+      212
+    ],
+    "item_scar": [
+      193
+    ],
+    "item_scared_sausage": [
+      46
+    ],
+    "item_scarf": [
+      71
+    ],
+    "item_seashell": [
+      123
+    ],
+    "item_shackles": [
+      143
+    ],
+    "item_sharp_bullet": [
+      113,
+      131,
+      132
+    ],
+    "item_shaving_foam_can_meca": [
+      65,
+      147
+    ],
+    "item_shaving_foam_can_mutant": [
+      65,
+      146
+    ],
+    "item_sifds_relic": [
+      103,
+      190
+    ],
+    "item_silver_bullet": [
+      58
+    ],
+    "item_small_fish": [
+      44
+    ],
+    "item_smelly_rafflesia": [
+      145
+    ],
+    "item_snail": [
+      70,
+      185
+    ],
+    "item_snake": [
+      50
+    ],
+    "item_snowball": [
+      16
+    ],
+    "item_spicy_sauce": [
+      72,
+      182
+    ],
+    "item_spider": [
+      7
+    ],
+    "item_spyglass": [
+      140
+    ],
+    "item_starfish": [
+      63,
+      67
+    ],
+    "item_statue": [
+      4,
+      191
+    ],
+    "item_stone_skin": [
+      176
+    ],
+    "item_strange_book": [
+      164
+    ],
+    "item_sunken_bell": [
+      76,
+      182
+    ],
+    "item_tardigrade": [
+      98
+    ],
+    "item_tentacle": [
+      94
+    ],
+    "item_titanium_excess": [
+      61
+    ],
+    "item_torture": [
+      151
+    ],
+    "item_treasure_map": [
+      137
+    ],
+    "item_tree": [
+      153,
+      181
+    ],
+    "item_triangle_of_power": [
+      13
+    ],
+    "item_turret": [
+      192,
+      219
+    ],
+    "item_turret_flame": [
+      192,
+      221
+    ],
+    "item_turret_healing": [
+      192,
+      222
+    ],
+    "item_turret_laser": [
+      192,
+      223
+    ],
+    "item_turret_rocket": [
+      192,
+      224
+    ],
+    "item_tyler": [
+      192,
+      225
+    ],
+    "item_ugly_tooth": [
+      139,
+      185
+    ],
+    "item_used_lifeform_scanner": [
+      114,
+      214
+    ],
+    "item_vigilante_ring": [
+      12
+    ],
+    "item_virus": [
+      53
+    ],
+    "item_wandering_bot": [
+      154,
+      185,
+      189,
+      192
+    ],
+    "item_weird_food": [
+      55,
+      179
+    ],
+    "item_weird_ghost": [
+      101
+    ],
+    "item_whetstone": [
+      113
+    ],
+    "item_whistle": [
+      118,
+      119,
+      215
+    ],
+    "item_white_flag": [
+      127,
+      184
+    ],
+    "item_wildfire_mutation": [
+      124
+    ],
+    "item_will_o_the_wisp": [
+      17
+    ],
+    "item_wisdom": [
+      11
+    ]
+  }
+}
