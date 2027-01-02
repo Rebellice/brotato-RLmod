@@ -332,6 +332,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--batch-size", dest="batch_size", type=int, default=64)
     parser.add_argument("--lr", type=float, default=5e-4)
     parser.add_argument("--warmstart-lr-scale", dest="warmstart_lr_scale", type=float, default=0.10)
+    parser.add_argument(
+        "--mono-weight",
+        dest="mono_weight",
+        type=float,
+        default=0.5,
+        help="Weight for train-only counterfactual monotonicity hinge loss passed to train_rl.py",
+    )
     parser.add_argument("--weight-decay", dest="weight_decay", type=float, default=1e-2)
     parser.add_argument("--tau", type=float, default=0.70)
     parser.add_argument("--gamma", type=float, default=0.96)
@@ -486,6 +493,8 @@ def _train_argv(
         str(int(getattr(args, "patience", 6))),
         "--warmstart-lr-scale",
         str(float(getattr(args, "warmstart_lr_scale", 0.10))),
+        "--mono-weight",
+        str(float(getattr(args, "mono_weight", 0.5))),
         "--device",
         str(args.device),
     ]

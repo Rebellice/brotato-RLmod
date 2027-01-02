@@ -132,8 +132,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--mono-weight",
         dest="mono_weight",
         type=float,
-        default=1.0,
-        help="Weight for train-only counterfactual monotonicity hinge loss (0 disables)",
+        default=0.5,
+        help="Weight for train-only counterfactual monotonicity hinge loss (calibrated from grad-norm ratio; 0 disables)",
     )
     parser.add_argument("--device", default="auto")
     return parser
