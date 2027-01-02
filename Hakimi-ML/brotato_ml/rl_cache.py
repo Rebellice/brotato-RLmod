@@ -419,6 +419,10 @@ def load_or_update_cached_store(
         valid_chunks.append(ch_entry)
         del packed_store
         gc.collect()
+        _atomic_write_json(
+            manifest_path,
+            {"schema": schema, "next_chunk": next_id, "chunks": valid_chunks},
+        )
         newly_parsed += len(batch_paths)
         print(
             f"[rl_cache] cached chunk {fname}: +{len(batch_paths)} files "
